@@ -1,7 +1,6 @@
 // ចំណុចចាប់ផ្តើមនៃ App
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-
 import 'screens/notification_inbox_screen.dart';
 import 'services/notification_service.dart';
 import 'state/app_state.dart';

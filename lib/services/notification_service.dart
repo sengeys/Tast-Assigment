@@ -79,7 +79,7 @@ class NotificationService {
 
     await _plugin.initialize(
       settings: const InitializationSettings(
-        android: AndroidInitializationSettings('ic_notification'),
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
         iOS: DarwinInitializationSettings(
           requestAlertPermission: false,
           requestBadgePermission: false,
@@ -545,6 +545,8 @@ class NotificationService {
         channelDescription: 'ការរំលឹកមុនម៉ោង និងពេលដល់ម៉ោងទៅបុណ្យ',
         importance: Importance.max,
         priority: Priority.high,
+        largeIcon: DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
+        color: Color(0xFFFFD700), // បន្ថែមពណ៌មាស ឬពណ៌តាម App របស់អ្នក
       ),
       iOS: DarwinNotificationDetails(),
     );
