@@ -5,19 +5,17 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest_all.dart' as timezone_data;
 import 'package:timezone/timezone.dart' as timezone;
 
 import '../core/khmer.dart';
+import '../core/template_schedule.dart';
 import '../data/db.dart';
+import '../data/local_preferences.dart';
 import '../models/reminder_preset.dart';
 
 class ReminderSettings {
-  const ReminderSettings({
-    required this.enabled,
-    required this.leadMinutes,
-  });
+  const ReminderSettings({required this.enabled, required this.leadMinutes});
 
   final bool enabled;
   final int leadMinutes;
@@ -47,7 +45,7 @@ class NotificationService {
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
-  final SharedPreferencesAsync _preferences = SharedPreferencesAsync();
+  final LocalPreferences _preferences = LocalPreferences.instance;
   final ValueNotifier<int> inboxCount = ValueNotifier<int>(0);
   bool _initialized = false;
 
@@ -55,10 +53,7 @@ class NotificationService {
       defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS;
 
-  ReminderPreset? _findPreset(
-    List<ReminderPreset> presets,
-    String? id,
-  ) {
+  ReminderPreset? _findPreset(List<ReminderPreset> presets, String? id) {
     for (final preset in presets) {
       if (preset.id == id) return preset;
     }
@@ -106,6 +101,22 @@ class NotificationService {
     inboxCount.value = 0;
   }
 
+  Future<void> deleteInboxEntries(Iterable<String> ids) async {
+    final idsToDelete = ids.toSet();
+    if (idsToDelete.isEmpty) return;
+    final inbox = await loadInbox();
+    inbox.removeWhere((entry) => idsToDelete.contains(entry['id']?.toString()));
+    await _saveInbox(inbox);
+  }
+
+  Future<void> markAllInboxEntriesRead() async {
+    final inbox = await loadInbox();
+    for (final entry in inbox) {
+      entry['isRead'] = true;
+    }
+    await _saveInbox(inbox);
+  }
+
   Future<void> markInboxEntryRead(String id) async {
     final inbox = await loadInbox();
     final index = inbox.indexWhere((entry) => entry['id']?.toString() == id);
@@ -130,8 +141,9 @@ class NotificationService {
         pendingChanged = true;
         continue;
       }
-      final scheduledAt =
-          DateTime.tryParse((notification['scheduledAt'] ?? '').toString());
+      final scheduledAt = DateTime.tryParse(
+        (notification['scheduledAt'] ?? '').toString(),
+      );
       if (scheduledAt == null) {
         pendingChanged = true;
         continue;
@@ -170,10 +182,7 @@ class NotificationService {
   }
 
   Future<void> _saveInbox(List<Map<String, dynamic>> inbox) async {
-    await _preferences.setStringList(
-      _inboxKey,
-      inbox.map(jsonEncode).toList(),
-    );
+    await _preferences.setStringList(_inboxKey, inbox.map(jsonEncode).toList());
     _updateInboxCount(inbox);
   }
 
@@ -197,7 +206,8 @@ class NotificationService {
     NotificationResponse response,
     void Function()? onNotificationTap,
   ) async {
-    final payload = response.payload ?? '';
+    final payloadParts = (response.payload ?? '').split('|');
+    final payload = payloadParts.first;
     final isTemplateReminder = payload.startsWith('template:');
     final recordId = int.tryParse(
       isTemplateReminder ? payload.substring('template:'.length) : payload,
@@ -212,6 +222,31 @@ class NotificationService {
       );
       if (rows.isNotEmpty) record = rows.first;
     }
+    if (record != null && payloadParts.length == 2) {
+      final sessionId = int.tryParse(payloadParts[1]);
+      if (sessionId != null) {
+        final rows = await (await Db.instance).query(
+          'schedule_sessions',
+          where: 'id = ? AND owner_type = ? AND owner_id = ?',
+          whereArgs: [
+            sessionId,
+            isTemplateReminder ? 'template' : 'history',
+            recordId,
+          ],
+          limit: 1,
+        );
+        if (rows.isNotEmpty) {
+          final session = rows.first;
+          final start = (session['start_time'] as String).split(':');
+          record = {
+            ...record,
+            'task_date': session['task_date'],
+            'start_time': session['start_time'],
+            'start_min': int.parse(start[0]) * 60 + int.parse(start[1]),
+          };
+        }
+      }
+    }
 
     final eventDate = DateTime.tryParse(
       (record?['task_date'] ?? '').toString(),
@@ -220,20 +255,23 @@ class NotificationService {
     final startMinute = record?['start_min'];
     final timeText = isTemplateReminder
         ? startTime.length == 2 &&
-                int.tryParse(startTime[0]) != null &&
-                int.tryParse(startTime[1]) != null
-            ? khTime(TimeOfDay(
-                hour: int.parse(startTime[0]), minute: int.parse(startTime[1])))
-            : null
+                  int.tryParse(startTime[0]) != null &&
+                  int.tryParse(startTime[1]) != null
+              ? khTime(
+                  TimeOfDay(
+                    hour: int.parse(startTime[0]),
+                    minute: int.parse(startTime[1]),
+                  ),
+                )
+              : null
         : startMinute is int
-            ? khTime(
-                TimeOfDay(hour: startMinute ~/ 60, minute: startMinute % 60))
-            : null;
+        ? khTime(TimeOfDay(hour: startMinute ~/ 60, minute: startMinute % 60))
+        : null;
     final place = (record?['place'] ?? '').toString().trim();
     final isEarlyReminder = response.id != null && response.id!.isEven;
     final details = <String>[
       if (eventDate != null) khDate(eventDate),
-      if (timeText != null) timeText,
+      ?timeText,
       if (place.isNotEmpty) place,
     ];
     final entry = <String, dynamic>{
@@ -241,8 +279,8 @@ class NotificationService {
       'title': record == null
           ? 'Notification'
           : isTemplateReminder
-              ? 'រំលឹក! សូមចាត់ចែងព្រះស្ឃ: ${record['title']}'
-              : '${isEarlyReminder ? 'ជិតដល់ម៉ោង' : 'ដល់ម៉ោង'}: ${record['title']}',
+          ? 'រំលឹក! សូមចាត់ចែងព្រះស្ឃ: ${record['title']}'
+          : '${isEarlyReminder ? 'ជិតដល់ម៉ោង' : 'ដល់ម៉ោង'}: ${record['title']}',
       'body': details.join(' • '),
       'receivedAt': DateTime.now().toIso8601String(),
       'isRead': false,
@@ -274,8 +312,9 @@ class NotificationService {
     if (ids.length != presets.length) {
       throw ArgumentError('Reminder preset ids must be unique');
     }
-    if (!ReminderPreset.defaults
-        .every((defaultPreset) => ids.contains(defaultPreset.id))) {
+    if (!ReminderPreset.defaults.every(
+      (defaultPreset) => ids.contains(defaultPreset.id),
+    )) {
       throw ArgumentError('All built-in reminder presets must be retained');
     }
     await _preferences.setStringList(
@@ -325,8 +364,10 @@ class NotificationService {
   Future<NotificationPermissionResult> requestPermissions() async {
     await initialize();
     if (defaultTargetPlatform == TargetPlatform.android) {
-      final android = _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       if (android == null) {
         return const NotificationPermissionResult(
           notificationsGranted: false,
@@ -357,9 +398,12 @@ class NotificationService {
     }
 
     if (defaultTargetPlatform == TargetPlatform.iOS) {
-      final ios = _plugin.resolvePlatformSpecificImplementation<
-          IOSFlutterLocalNotificationsPlugin>();
-      final granted = await ios?.requestPermissions(
+      final ios = _plugin
+          .resolvePlatformSpecificImplementation<
+            IOSFlutterLocalNotificationsPlugin
+          >();
+      final granted =
+          await ios?.requestPermissions(
             alert: true,
             badge: true,
             sound: true,
@@ -389,8 +433,10 @@ class NotificationService {
 
     var scheduleMode = AndroidScheduleMode.exactAllowWhileIdle;
     if (defaultTargetPlatform == TargetPlatform.android) {
-      final android = _plugin.resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin>();
+      final android = _plugin
+          .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin
+          >();
       final canScheduleExact = await android?.canScheduleExactNotifications();
       if (canScheduleExact == false) {
         scheduleMode = AndroidScheduleMode.inexactAllowWhileIdle;
@@ -401,95 +447,135 @@ class NotificationService {
     final presets = await loadReminderPresets();
     final history = await Db.all('task_history');
     for (final item in history) {
-      final date = DateTime.tryParse((item['task_date'] ?? '').toString());
-      final startMin = item['start_min'];
       final id = item['id'];
-      if (date == null ||
-          startMin is! int ||
-          startMin < 0 ||
-          startMin >= 24 * 60 ||
-          id is! int) {
-        continue;
-      }
-
-      final eventAt = DateTime(date.year, date.month, date.day)
-          .add(Duration(minutes: startMin));
-      if (!eventAt.isAfter(now)) continue;
-
+      if (id is! int) continue;
       final selectedPresetId = item['reminder_preset_id']?.toString();
       final selectedPreset = _findPreset(presets, selectedPresetId);
-      final reminderAt = selectedPreset?.scheduledAt(eventAt) ??
-          (settings.leadMinutes > 0
-              ? eventAt.subtract(Duration(minutes: settings.leadMinutes))
-              : null);
-      if (reminderAt != null &&
-          reminderAt.isAfter(now) &&
-          reminderAt.isBefore(eventAt)) {
+      for (final entry in _notificationSessions(item)) {
+        final eventAt = entry.$1;
+        final sessionId = entry.$2;
+        if (!eventAt.isAfter(now)) continue;
+        final notificationBase = sessionId == null ? id * 2 : -sessionId * 2;
+        final payload = sessionId == null ? '$id' : '$id|$sessionId';
+        final reminderAt =
+            selectedPreset?.scheduledAt(eventAt) ??
+            (settings.leadMinutes > 0
+                ? eventAt.subtract(Duration(minutes: settings.leadMinutes))
+                : null);
+        if (reminderAt != null &&
+            reminderAt.isAfter(now) &&
+            reminderAt.isBefore(eventAt)) {
+          await _scheduleNotification(
+            notificationId: notificationBase,
+            scheduledAt: reminderAt,
+            title: 'ជិតដល់ម៉ោង: ${_displayTitle(item)}',
+            body: _reminderBody(
+              item,
+              eventAt,
+              selectedPreset,
+              selectedPreset == null ? settings.leadMinutes : null,
+            ),
+            payload: payload,
+            scheduleMode: scheduleMode,
+          );
+        }
+
         await _scheduleNotification(
-          notificationId: id * 2,
-          scheduledAt: reminderAt,
-          title: 'ជិតដល់ម៉ោង: ${_displayTitle(item)}',
-          body: _reminderBody(
-            item,
-            eventAt,
-            selectedPreset,
-            selectedPreset == null ? settings.leadMinutes : null,
-          ),
-          payload: id.toString(),
+          notificationId: notificationBase + 1,
+          scheduledAt: eventAt,
+          title: 'ដល់ម៉ោង: ${_displayTitle(item)}',
+          body: _dueBody(item, eventAt),
+          payload: payload,
           scheduleMode: scheduleMode,
         );
       }
-
-      await _scheduleNotification(
-        notificationId: id * 2 + 1,
-        scheduledAt: eventAt,
-        title: 'ដល់ម៉ោង: ${_displayTitle(item)}',
-        body: _dueBody(item, eventAt),
-        payload: id.toString(),
-        scheduleMode: scheduleMode,
-      );
     }
 
     final templates = await Db.all('templates');
     for (final item in templates) {
       final id = item['id'];
-      final date = DateTime.tryParse((item['task_date'] ?? '').toString());
-      final startTime = (item['start_time'] ?? '').toString();
-      final startParts = startTime.split(':');
-      if (item['is_temporary'] != 1 ||
-          item['archived'] == 1 ||
-          id is! int ||
-          date == null ||
-          startParts.length != 2) {
+      if (item['is_temporary'] != 1 || item['archived'] == 1 || id is! int) {
         continue;
       }
-      final hour = int.tryParse(startParts[0]);
-      final minute = int.tryParse(startParts[1]);
-      if (hour == null ||
-          minute == null ||
-          hour < 0 ||
-          hour >= 24 ||
-          minute < 0 ||
-          minute >= 60) {
-        continue;
-      }
-
-      final eventAt = DateTime(date.year, date.month, date.day, hour, minute);
       final presetId = (item['reminder_preset_id'] ?? 'evening').toString();
       final preset = _findPreset(presets, presetId);
       if (preset == null) continue;
-      final reminderAt = preset.scheduledAtForTemporaryTemplate(eventAt, now);
-      if (reminderAt == null) continue;
+      for (final entry in _notificationSessions(item, isTemplate: true)) {
+        final eventAt = entry.$1;
+        final sessionId = entry.$2;
+        final reminderAt = preset.scheduledAtForTemporaryTemplate(eventAt, now);
+        if (reminderAt == null) continue;
 
-      await _scheduleNotification(
-        notificationId: 1000000000 + id,
-        scheduledAt: reminderAt,
-        title: 'រំលឹក! សូមចាត់ចែងព្រះស្ឃ: ${_displayTitle(item)}',
-        body: _eventBody(item, eventAt),
-        payload: 'template:$id',
-        scheduleMode: scheduleMode,
-      );
+        await _scheduleNotification(
+          notificationId: sessionId == null ? 1000000000 + id : -sessionId * 2,
+          scheduledAt: reminderAt,
+          title: 'រំលឹក! សូមចាត់ចែងព្រះស្ឃ: ${_displayTitle(item)}',
+          body: _eventBody(item, eventAt),
+          payload: sessionId == null
+              ? 'template:$id'
+              : 'template:$id|$sessionId',
+          scheduleMode: scheduleMode,
+        );
+      }
     }
+  }
+
+  List<(DateTime, int?)> _notificationSessions(
+    Map<String, dynamic> item, {
+    bool isTemplate = false,
+  }) {
+    final stored = item['schedule_sessions'];
+    if (stored is List && stored.isNotEmpty) {
+      final result = <(DateTime, int?)>[];
+      for (final value in stored) {
+        final session = TemplateSession.tryParse(value);
+        if (value is! Map || value['id'] is! int || session == null) {
+          throw StateError('Invalid stored schedule session');
+        }
+        final id = value['id'] as int;
+        if (id < 1 || id > 1073741824) {
+          throw StateError('Schedule session ID is out of notification range');
+        }
+        // Negative IDs keep session notifications separate from legacy IDs.
+        result.add((
+          DateTime(session.date.year, session.date.month, session.date.day,
+              session.start.hour, session.start.minute),
+          id,
+        ));
+      }
+      return result;
+    }
+    final date = DateTime.tryParse((item['task_date'] ?? '').toString());
+    final parts = (item['start_time'] ?? '').toString().split(':');
+    final int? minute;
+    if (isTemplate) {
+      final hour = parts.length == 2 ? int.tryParse(parts[0]) : null;
+      final m = parts.length == 2 ? int.tryParse(parts[1]) : null;
+      minute =
+          hour != null &&
+              m != null &&
+              hour >= 0 &&
+              hour < 24 &&
+              m >= 0 &&
+              m < 60
+          ? hour * 60 + m
+          : null;
+    } else {
+      minute = item['start_min'] is int ? item['start_min'] as int : null;
+    }
+    if (date == null || minute == null || minute < 0 || minute >= 1440) {
+      return [];
+    }
+    return [
+      (
+        DateTime(
+          date.year,
+          date.month,
+          date.day,
+        ).add(Duration(minutes: minute)),
+        null,
+      ),
+    ];
   }
 
   String _displayTitle(Map<String, dynamic> item) {
@@ -571,12 +657,13 @@ class NotificationService {
   Future<void> _addPendingInboxEntry(Map<String, dynamic> entry) async {
     final pending =
         await _preferences.getStringList(_pendingInboxKey) ?? const [];
-    final entries = pending
-        .map((item) => jsonDecode(item))
-        .whereType<Map<String, dynamic>>()
-        .where((item) => item['id']?.toString() != entry['id']?.toString())
-        .toList()
-      ..add(entry);
+    final entries =
+        pending
+            .map((item) => jsonDecode(item))
+            .whereType<Map<String, dynamic>>()
+            .where((item) => item['id']?.toString() != entry['id']?.toString())
+            .toList()
+          ..add(entry);
     await _preferences.setStringList(
       _pendingInboxKey,
       entries.map(jsonEncode).toList(),

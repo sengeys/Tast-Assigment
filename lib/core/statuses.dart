@@ -13,6 +13,19 @@ const leaderStatuses = <String>[
   'ធ្វើអាចារ្យធម្មតា',
 ];
 
+bool isFormerMonkStatus(Object? status) {
+  final normalizedStatus = (status ?? '').toString().trim();
+  return normalizedStatus == 'លាចាកសិក្ខាបទ' ||
+      normalizedStatus == 'បានចេញពីវត្តហើយ' ||
+      normalizedStatus == 'បានចាកចេញពីវត្ត';
+}
+
+bool shouldIncludeMonkInStats({
+  required Object? status,
+  required int attendanceCount,
+}) =>
+    !isFormerMonkStatus(status) || attendanceCount > 0;
+
 bool canAttendWithMonks(Object? status) =>
     (status ?? monkStatuses.first) == monkStatuses.first;
 

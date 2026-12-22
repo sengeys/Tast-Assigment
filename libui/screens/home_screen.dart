@@ -1,0 +1,845 @@
+// អេក្រង់ដើម: ប្រវត្តិការចាត់តាំង
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
+
+import '../core/access_control.dart';
+import '../core/assignment_timeline_status.dart';
+import '../core/khmer.dart';
+import '../data/db.dart';
+import '../state/app_state.dart';
+import 'history_actions.dart';
+import 'history_detail_screen.dart';
+import 'app_settings_screen.dart';
+import 'manage_screen.dart';
+import 'notification_inbox_screen.dart';
+import 'notification_settings_screen.dart';
+import 'documentation_screen.dart';
+import 'my_account_screen.dart';
+import 'about_screen.dart';
+import 'user_management_screen.dart';
+import '../services/notification_service.dart';
+import '../widgets/dialogs.dart';
+import '../widgets/reminder_preset_picker.dart';
+import '../widgets/assignment_status_filter_bar.dart';
+import 'stats_screen.dart';
+import 'templates_screen.dart';
+
+enum _HistoryAction { edit, delete, copy, select, reminder }
+
+String _formatStaffNames(dynamic value) {
+  final names = value is List
+      ? value
+      : value == null
+          ? const []
+          : [value];
+  return names
+      .map((name) => name.toString().trim())
+      .where((name) => name.isNotEmpty)
+      .join(', ');
+}
+
+class HomeScreen extends StatefulWidget {
+  const HomeScreen({super.key});
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  static const _historyPageSize = 20;
+
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final PageController _historyFilterController = PageController();
+  final Map<int, ScrollController> _historyScrollControllers = {};
+  final Set<int> _selectedHistoryIds = {};
+  int _visibleHistoryCount = _historyPageSize;
+  int _selectedHistoryFilter = 0;
+  bool _historySelectionMode = false;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    // ពិនិត្យម្តងទៀតរាល់ ៣០ វិនាទី ដើម្បីឱ្យ Icon កែ/លុប បាត់ពេលផុតម៉ោង
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) {
+      unawaited(NotificationService.instance.reconcileDueNotifications());
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _historyFilterController.dispose();
+    for (final controller in _historyScrollControllers.values) {
+      controller
+        ..removeListener(_loadMoreHistory)
+        ..dispose();
+    }
+    super.dispose();
+  }
+
+  void _loadMoreHistory() {
+    final controller = _historyScrollControllers[_selectedHistoryFilter];
+    if (controller == null || !controller.hasClients) return;
+
+    final position = controller.position;
+    if (position.extentAfter > 0) return;
+
+    final history = context.read<AppState>().history;
+    final now = DateTime.now();
+    final statuses = history
+        .map((item) => assignmentTimelineStatus(item, now: now))
+        .toList(growable: false);
+    final totalHistoryCount =
+        _historyForFilter(history, statuses, _selectedHistoryFilter).length;
+    if (_visibleHistoryCount >= totalHistoryCount) return;
+
+    setState(() {
+      final remainingCount = totalHistoryCount - _visibleHistoryCount;
+      _visibleHistoryCount +=
+          remainingCount < _historyPageSize ? remainingCount : _historyPageSize;
+    });
+  }
+
+  ScrollController _historyControllerFor(int filterIndex) {
+    return _historyScrollControllers.putIfAbsent(filterIndex, () {
+      final controller = ScrollController();
+      controller.addListener(_loadMoreHistory);
+      return controller;
+    });
+  }
+
+  List<Map<String, dynamic>> _historyForFilter(
+    List<Map<String, dynamic>> history,
+    List<AssignmentTimelineStatus> statuses,
+    int filterIndex,
+  ) {
+    final filter = AssignmentStatusFilterBar.filters[filterIndex];
+    if (filter == null) return history;
+    return [
+      for (var index = 0; index < history.length; index++)
+        if (statuses[index] == filter) history[index],
+    ];
+  }
+
+  void _selectHistoryFilter(int index) {
+    if (index != _selectedHistoryFilter) {
+      setState(() => _selectedHistoryFilter = index);
+    }
+    if (_historyFilterController.hasClients &&
+        index != _historyFilterController.page) {
+      _historyFilterController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  Widget _buildHistoryPage({
+    required AppState state,
+    required List<Map<String, dynamic>> allHistory,
+    required List<AssignmentTimelineStatus> statuses,
+    required int filterIndex,
+  }) {
+    final visibleHistory = _historyForFilter(
+      allHistory,
+      statuses,
+      filterIndex,
+    );
+    final visibleCount = visibleHistory.length < _visibleHistoryCount
+        ? visibleHistory.length
+        : _visibleHistoryCount;
+    final controller = _historyControllerFor(filterIndex);
+
+    if (visibleHistory.isEmpty) {
+      return ListView(
+        key: PageStorageKey<int>(filterIndex),
+        controller: controller,
+        padding: const EdgeInsets.all(24),
+        children: [
+          Center(
+            child: Text(
+              allHistory.isEmpty
+                  ? 'មិនទាន់មានប្រវត្តិ ចុច «ចាត់ទៅបុណ្យថ្មី» ដើម្បីចាប់ផ្តើម'
+                  : 'មិនមានប្រតិបត្តិការក្នុងស្ថានភាព '
+                      '«${AssignmentStatusFilterBar.labels[filterIndex]}» ទេ។',
+            ),
+          ),
+        ],
+      );
+    }
+
+    return ListView.builder(
+      key: PageStorageKey<int>(filterIndex),
+      controller: controller,
+      padding: const EdgeInsets.only(top: 8, bottom: 88),
+      itemCount: visibleCount,
+      itemBuilder: (_, i) {
+        final h = visibleHistory[i];
+        final id = h['id'] as int;
+        final selected = _selectedHistoryIds.contains(id);
+        final ended = historyEnded(h);
+        final names = _formatStaffNames(h['staff_names']);
+        final count = names.isEmpty ? 0 : names.split(', ').length;
+        final colors = Theme.of(context).colorScheme;
+        final borderRadius = BorderRadius.circular(12);
+        return Container(
+          margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected
+                ? colors.primaryContainer
+                : ended
+                    ? Colors.white
+                    : Color.lerp(Colors.white, colors.primaryContainer, 0.45),
+            borderRadius: borderRadius,
+          ),
+          child: Material(
+            color: Colors.transparent,
+            borderRadius: borderRadius,
+            child: ListTile(
+              contentPadding: const EdgeInsets.all(12),
+              shape: RoundedRectangleBorder(borderRadius: borderRadius),
+              leading: _historySelectionMode
+                  ? Checkbox(
+                      value: selected,
+                      shape: const CircleBorder(),
+                      activeColor: colors.primary,
+                      side: BorderSide(color: colors.primary),
+                      onChanged: (_) => _toggleHistorySelection(h),
+                    )
+                  : Icon(
+                      ended
+                          ? Icons.check_circle_outline_rounded
+                          : Icons.schedule,
+                      color: colors.primary.withValues(alpha: 1),
+                    ),
+              title: Text('${h['title']}  •  ${kh(count)} អង្គ'),
+              subtitle: Text(
+                [
+                  if (h['task_date'] != null)
+                    '${historyDateText(h)}, ${historyTimeText(h)}',
+                  if (h['place'] != null && (h['place'] as String).isNotEmpty)
+                    'ទីតាំង៖ ${h['place']}',
+                  if (h['leader'] != null && (h['leader'] as String).isNotEmpty)
+                    'អាចារ្យ៖ ${h['leader']}',
+                  if (names.isNotEmpty) 'ព្រះសង្ឃ៖ $names',
+                ].join('\n'),
+                maxLines: 4,
+                overflow: TextOverflow.ellipsis,
+                softWrap: false,
+              ),
+              isThreeLine: true,
+              onTap: _historySelectionMode
+                  ? () => _toggleHistorySelection(h)
+                  : () => Navigator.push(
+                        context,
+                        MaterialPageRoute(
+                          builder: (_) => HistoryDetailScreen(id: id),
+                        ),
+                      ),
+              onLongPress: _historySelectionMode
+                  ? () => _toggleHistorySelection(h)
+                  : () => _showHistoryActions(state, h),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildHistoryFilterPages(AppState state) {
+    final allHistory = state.history;
+    final now = DateTime.now();
+    final statuses = allHistory
+        .map((item) => assignmentTimelineStatus(item, now: now))
+        .toList(growable: false);
+    final counts = <AssignmentTimelineStatus, int>{
+      for (final status in AssignmentTimelineStatus.values) status: 0,
+    };
+    for (final status in statuses) {
+      counts[status] = counts[status]! + 1;
+    }
+
+    return Column(
+      children: [
+        AssignmentStatusFilterBar(
+          selectedIndex: _selectedHistoryFilter,
+          counts: counts,
+          totalCount: allHistory.length,
+          onSelected: _selectHistoryFilter,
+        ),
+        Expanded(
+          child: PageView.builder(
+            controller: _historyFilterController,
+            itemCount: AssignmentStatusFilterBar.filters.length,
+            onPageChanged: (index) {
+              if (index != _selectedHistoryFilter) {
+                setState(() => _selectedHistoryFilter = index);
+              }
+            },
+            itemBuilder: (_, filterIndex) => _buildHistoryPage(
+              state: state,
+              allHistory: allHistory,
+              statuses: statuses,
+              filterIndex: filterIndex,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  void _toggleHistorySelection(Map<String, dynamic> history) {
+    final id = history['id'] as int;
+    setState(() {
+      _historySelectionMode = true;
+      if (!_selectedHistoryIds.add(id)) _selectedHistoryIds.remove(id);
+    });
+  }
+
+  void _cancelHistorySelection() {
+    setState(() {
+      _historySelectionMode = false;
+      _selectedHistoryIds.clear();
+    });
+  }
+
+  Future<void> _showHistoryActions(
+    AppState state,
+    Map<String, dynamic> history,
+  ) async {
+    final canManageApproved =
+        state.authorization.role.allows(AppPermission.approve);
+    final action = await showModalBottomSheet<_HistoryAction>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                (history['title'] ?? '').toString(),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+            ),
+            if (canManageApproved && !historyEnded(history))
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('កែប្រែ'),
+                onTap: () => Navigator.pop(sheetContext, _HistoryAction.edit),
+              ),
+            if (canManageApproved && !historyEnded(history))
+              ListTile(
+                leading: const Icon(Icons.alarm),
+                title: const Text('កំណត់ការរំលឹក'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, _HistoryAction.reminder),
+              ),
+            if (canManageApproved)
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('លុប'),
+                onTap: () => Navigator.pop(sheetContext, _HistoryAction.delete),
+              ),
+            ListTile(
+              leading: const Icon(Icons.copy_outlined),
+              title: const Text('ចម្លងសារ'),
+              onTap: () => Navigator.pop(sheetContext, _HistoryAction.copy),
+            ),
+            if (canManageApproved)
+              ListTile(
+                leading: const Icon(Icons.checklist),
+                title: const Text('ជ្រើសរើស'),
+                onTap: () => Navigator.pop(sheetContext, _HistoryAction.select),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+
+    switch (action) {
+      case _HistoryAction.edit:
+        await editHistory(context, state, history);
+      case _HistoryAction.delete:
+        await deleteHistoryConfirm(context, state, history);
+      case _HistoryAction.copy:
+        copyHistory(context, history);
+      case _HistoryAction.select:
+        _toggleHistorySelection(history);
+      case _HistoryAction.reminder:
+        await _setHistoryReminder(state, history);
+    }
+  }
+
+  Future<void> _setHistoryReminder(
+    AppState state,
+    Map<String, dynamic> history,
+  ) async {
+    final id = history['id'];
+    final date = DateTime.tryParse((history['task_date'] ?? '').toString());
+    final startMinute = history['start_min'];
+    if (id is! int ||
+        date == null ||
+        startMinute is! int ||
+        startMinute < 0 ||
+        startMinute >= 24 * 60) {
+      showSnack(context, 'សូមកំណត់ថ្ងៃ និងម៉ោងចាប់ផ្ដើមកម្មវិធីជាមុនសិន');
+      return;
+    }
+
+    final eventAt = DateTime(date.year, date.month, date.day)
+        .add(Duration(minutes: startMinute));
+    if (!eventAt.isAfter(DateTime.now())) {
+      showSnack(context, 'កម្មវិធីបានចាប់ផ្ដើមហើយ មិនអាចកំណត់ការរំលឹកបានទេ');
+      return;
+    }
+
+    final selectedId = await showReminderPresetPicker(
+      context,
+      selectedId: history['reminder_preset_id']?.toString(),
+      allowDefault: true,
+    );
+    if (!mounted || selectedId == null) return;
+
+    final reminderId =
+        selectedId == useGlobalReminderSetting ? null : selectedId;
+    if (reminderId != null) {
+      final presets = await NotificationService.instance.loadReminderPresets();
+      if (!mounted) return;
+      final preset = presets.where((item) => item.id == reminderId).firstOrNull;
+      if (preset == null) {
+        showSnack(context, 'រកមិនឃើញការកំណត់រំលឹកនេះទេ');
+        return;
+      }
+      if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
+        showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
+        return;
+      }
+    }
+
+    await Db.update(
+      'task_history',
+      id,
+      {'reminder_preset_id': reminderId},
+    );
+    await state.load();
+    await NotificationService.instance.rescheduleAll();
+    if (mounted) showSnack(context, 'បានកំណត់ការរំលឹករួចរាល់ ✔');
+  }
+
+  Future<void> _deleteSelectedHistory(AppState state) async {
+    if (state.authorization.role != AppRole.owner &&
+        state.authorization.role != AppRole.admin) {
+      return;
+    }
+    final ids = Set<int>.of(_selectedHistoryIds);
+    if (ids.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text('លុប ${kh(ids.length)} ប្រវត្តិដែលបានជ្រើសរើស?'),
+        content: const Text(
+          'ប្រវត្តិ និងព័ត៌មានពាក់ព័ន្ធនឹងត្រូវលុបចេញពីប្រវត្តិ និងស្ថិតិ។',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('បោះបង់'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('លុប'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    await Db.deleteHistories(ids);
+    if (mounted) _cancelHistorySelection();
+    await state.load();
+    await NotificationService.instance.rescheduleAll();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = context.watch<AppState>();
+    final theme = Theme.of(context);
+    final auth = FirebaseAuth.instance;
+    final role = s.authorization.role;
+    final canManageApproved = role.allows(AppPermission.approve);
+
+    Widget drawerItem({
+      required IconData icon,
+      required String title,
+      String? subtitle,
+      Color? color,
+      Icon? trailing,
+      required VoidCallback onTap,
+    }) {
+      final borderRadius = BorderRadius.circular(12);
+      final itemColor = color ?? theme.colorScheme.primary;
+      return Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F6F9),
+          borderRadius: borderRadius,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: borderRadius,
+          child: InkWell(
+            borderRadius: borderRadius,
+            onTap: onTap,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              child: Row(
+                children: [
+                  Icon(icon, color: itemColor),
+                  const SizedBox(width: 16),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            color: color ?? const Color(0xFF757575),
+                          ),
+                        ),
+                        if (subtitle != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            subtitle,
+                            style: const TextStyle(color: Color(0xFF757575)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  if (trailing != null) trailing,
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget manageDataMenu() {
+      final borderRadius = BorderRadius.circular(12);
+      return Container(
+        margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF5F6F9),
+          borderRadius: borderRadius,
+        ),
+        child: Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            leading: Icon(
+              Icons.manage_accounts_outlined,
+              color: theme.colorScheme.primary,
+            ),
+            title: const Text(
+              'គ្រប់គ្រងទិន្នន័យ',
+              style: TextStyle(color: Color(0xFF757575), fontSize: 14),
+            ),
+            tilePadding: const EdgeInsets.symmetric(horizontal: 16),
+            childrenPadding: EdgeInsets.zero,
+            backgroundColor: Colors.transparent,
+            collapsedBackgroundColor: Colors.transparent,
+            shape: RoundedRectangleBorder(borderRadius: borderRadius),
+            collapsedShape: RoundedRectangleBorder(borderRadius: borderRadius),
+            children: [
+              for (final category in ManageCategory.values)
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.only(
+                    left: 56,
+                    right: 16,
+                  ),
+                  leading: Icon(
+                    category.icon,
+                    size: 20,
+                    color: theme.colorScheme.primary,
+                  ),
+                  title: Text('គ្រប់គ្រង${category.title}'),
+                  onTap: () {
+                    Navigator.pop(context);
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ManageScreen(category: category),
+                      ),
+                    );
+                  },
+                ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Scaffold(
+      key: _scaffoldKey,
+      endDrawer: Drawer(
+        child: ListView(
+          padding: EdgeInsets.zero,
+          children: [
+            DrawerHeader(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Theme.of(context).colorScheme.primary,
+                    Theme.of(context).colorScheme.tertiary,
+                  ],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+              ),
+              child: StreamBuilder<User?>(
+                stream: auth.userChanges(),
+                initialData: auth.currentUser,
+                builder: (context, snapshot) {
+                  final user = snapshot.data;
+                  final displayName = user?.displayName?.trim();
+                  final accountName = displayName == null || displayName.isEmpty
+                      ? 'គណនីមិនមានឈ្មោះ'
+                      : displayName;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      CircleAvatar(
+                        radius: 25,
+                        backgroundColor: theme.colorScheme.surface,
+                        child: Icon(
+                          Icons.person_rounded,
+                          size: 30,
+                          color: theme.colorScheme.primary,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '$accountName (${role.label})',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      if (user?.email != null)
+                        Text(
+                          user!.email!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            drawerItem(
+              icon: Icons.account_circle_outlined,
+              title: 'គណនីរបស់ខ្ញុំ',
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const MyAccountScreen(),
+                  ),
+                );
+              },
+            ),
+            if (canManageApproved)
+              drawerItem(
+                icon: Icons.notifications_outlined,
+                title: 'ការជូនដំណឹង',
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const NotificationSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
+            if (canManageApproved)
+              drawerItem(
+                icon: Icons.settings_outlined,
+                title: 'ការកំណត់',
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const AppSettingsScreen(),
+                    ),
+                  );
+                },
+              ),
+            if (canManageApproved)
+              drawerItem(
+                icon: Icons.manage_accounts_outlined,
+                title: 'គ្រប់គ្រងអ្នកប្រើ និងសិទ្ធិ',
+                onTap: () {
+                  Navigator.pop(context);
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const UserManagementScreen(),
+                    ),
+                  );
+                },
+              ),
+            manageDataMenu(),
+            drawerItem(
+              icon: Icons.menu_book_outlined,
+              title: 'របៀបប្រើប្រាស់',
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => const DocumentationScreen(),
+                  ),
+                );
+              },
+            ),
+            drawerItem(
+              icon: Icons.info_outline,
+              title: 'អំពីយើង',
+              onTap: () {
+                Navigator.pop(context);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AboutScreen()),
+                );
+              },
+            ),
+            drawerItem(
+              icon: Icons.logout,
+              title: 'ចាកចេញពីគណនី',
+              color: theme.colorScheme.error,
+              onTap: () {
+                FirebaseAuth.instance.signOut();
+              },
+            ),
+          ],
+        ),
+      ),
+      appBar: AppBar(
+        automaticallyImplyLeading: false,
+        centerTitle: false,
+        leading: _historySelectionMode
+            ? IconButton(
+                icon: const Icon(Icons.close),
+                tooltip: 'បោះបង់ការជ្រើសរើស',
+                onPressed: _cancelHistorySelection,
+              )
+            : null,
+        // leading: Padding(
+        //   padding: const EdgeInsets.all(8),
+        //   child: Image.asset(
+        //     'assets/icons/icon.png',
+        //   ),
+        // ),
+        title: Text(
+          _historySelectionMode
+              ? 'បានជ្រើសរើស (${kh(_selectedHistoryIds.length)})'
+              : 'ប្រវត្តិការទៅបុណ្យ',
+        ),
+        actions: _historySelectionMode
+            ? [
+                if (canManageApproved && _selectedHistoryIds.isNotEmpty)
+                  IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: 'លុបប្រវត្តិដែលបានជ្រើសរើស',
+                    onPressed: () => _deleteSelectedHistory(s),
+                  ),
+              ]
+            : [
+                IconButton(
+                  icon: const Icon(Icons.bookmark_add_outlined),
+                  tooltip: 'មើល និងបង្កើតគំរូបុណ្យ',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const TemplatesScreen()),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.bar_chart),
+                  tooltip: 'ស្ថិតិ',
+                  onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const StatsScreen()),
+                  ),
+                ),
+                ValueListenableBuilder<int>(
+                  valueListenable: NotificationService.instance.inboxCount,
+                  builder: (context, count, _) => IconButton(
+                    tooltip: 'Notification Alert',
+                    icon: Badge(
+                      isLabelVisible: count > 0,
+                      label: Text(count > 99 ? '99+' : '$count'),
+                      child: const Icon(Icons.notifications_outlined),
+                    ),
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const NotificationInboxScreen(),
+                      ),
+                    ),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.menu),
+                  tooltip: 'បើក Sidebar menu',
+                  onPressed: () => _scaffoldKey.currentState?.openEndDrawer(),
+                ),
+              ],
+      ),
+      body: !s.hasLoadedHistory
+          ? const Stack(
+              children: [
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  child: SizedBox(
+                    height: 4,
+                    child: LinearProgressIndicator(
+                      borderRadius: BorderRadius.all(Radius.circular(4)),
+                    ),
+                  ),
+                ),
+              ],
+            )
+          : _buildHistoryFilterPages(s),
+      floatingActionButton: _historySelectionMode
+          ? null
+          : FloatingActionButton(
+              tooltip: 'ចាត់ទៅបុណ្យថ្មី',
+              shape: const CircleBorder(),
+              child: const Icon(Icons.add),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const TemplatesScreen()),
+              ),
+            ),
+    );
+  }
+}

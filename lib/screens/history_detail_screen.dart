@@ -3,31 +3,42 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/khmer.dart';
+import '../core/template_schedule.dart';
 import '../state/app_state.dart';
 import 'history_actions.dart';
 
 // ---------------- History detail ----------------
 class HistoryDetailScreen extends StatelessWidget {
   final int id;
-  const HistoryDetailScreen({super.key, required this.id});
+  final Map<String, dynamic>? assignment;
+
+  const HistoryDetailScreen({
+    super.key,
+    required this.id,
+    this.assignment,
+  });
 
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
     final matches = s.history.where((x) => x['id'] == id);
-    if (matches.isEmpty) {
+    final h = assignment ?? (matches.isEmpty ? null : matches.first);
+    if (h == null) {
       return Scaffold(
           appBar: AppBar(title: const Text('ព័ត៌មានលម្អិត')),
           body: const Center(child: Text('ការចាត់ទៅបុណ្យនេះត្រូវបានលុបហើយ')));
     }
-    final h = matches.first;
     final ended = historyEnded(h);
+    final scheduleSessions = templateSessionsFromRecord(h);
+    final hasMultipleSessions =
+        h['schedule_sessions'] is List && scheduleSessions.length > 1;
     final names = (h['staff_names'] ?? '')
         .toString()
         .split(', ')
         .where((e) => e.isNotEmpty)
         .toList();
     final time = historyTimeText(h);
+    final hasMessage = (h['message'] ?? '').toString().trim().isNotEmpty;
 
     Widget row(IconData icon, String label, String value) => ListTile(
           dense: true,
@@ -42,7 +53,6 @@ class HistoryDetailScreen extends StatelessWidget {
       appBar: AppBar(
         title: Text('${h['title']}'),
         actions: [
-          // ក្នុងអេក្រង់លម្អិតនេះ កែ/លុប បានជានិច្ច (ទោះផុតម៉ោងហើយក៏ដោយ)
           IconButton(
               icon: const Icon(Icons.edit_outlined),
               tooltip: 'កែប្រែ',
@@ -71,8 +81,19 @@ class HistoryDetailScreen extends StatelessWidget {
                   'ព្រះសង្ឃដែលបានទៅបុណ្យនេះផុតម៉ោងហើយ — កែ ឬលុបបានតែនៅទំព័រនេះប៉ុណ្ណោះ',
                   style: TextStyle(fontSize: 14, color: Colors.black87)),
             ),
-          row(Icons.calendar_today, 'កាលបរិច្ឆេទ', historyDateFullText(h)),
-          row(Icons.access_time, 'ម៉ោង', time),
+          if (hasMultipleSessions)
+            row(
+              Icons.calendar_today,
+              'កាលបរិច្ឆេទ និងម៉ោង',
+              scheduleSessions
+                  .map((session) =>
+                      '${khDate(session.date)} · ${khTime(session.start)}')
+                  .join('\n'),
+            )
+          else ...[
+            row(Icons.calendar_today, 'កាលបរិច្ឆេទ', historyDateFullText(h)),
+            row(Icons.access_time, 'ម៉ោង', time),
+          ],
           row(Icons.person, 'អាចារ្យ', (h['leader'] ?? '').toString()),
           row(Icons.place, 'ទីតាំង', (h['place'] ?? '').toString()),
           row(Icons.info_outline, 'បញ្ជាក់', (h['note'] ?? '').toString()),
@@ -102,14 +123,15 @@ class HistoryDetailScreen extends StatelessWidget {
                   style: const TextStyle(fontSize: 15, height: 1.3)),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: FilledButton.icon(
-              icon: const Icon(Icons.copy),
-              label: const Text('Copy សារ'),
-              onPressed: () => copyHistory(context, h),
+          if (hasMessage)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: FilledButton.icon(
+                icon: const Icon(Icons.copy),
+                label: const Text('Copy សារ'),
+                onPressed: () => copyHistory(context, h),
+              ),
             ),
-          ),
         ],
       ),
     );

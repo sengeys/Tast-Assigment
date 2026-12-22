@@ -4,8 +4,15 @@ import 'package:provider/provider.dart';
 import '../state/app_state.dart';
 
 // ---------------- 4. Preview & Copy ----------------
-class PreviewScreen extends StatelessWidget {
+class PreviewScreen extends StatefulWidget {
   const PreviewScreen({super.key});
+
+  @override
+  State<PreviewScreen> createState() => _PreviewScreenState();
+}
+
+class _PreviewScreenState extends State<PreviewScreen> {
+  bool _isSaving = false;
 
   @override
   Widget build(BuildContext context) {
@@ -35,47 +42,73 @@ class PreviewScreen extends StatelessWidget {
               SizedBox(
                 width: double.infinity,
                 child: FilledButton.icon(
-                  icon: const Icon(Icons.copy),
-                  label: Text(s.editingId == null
-                      ? 'Copy សារ និងរក្សាទុកប្រវត្តិ'
-                      : 'Copy សារ និងរក្សាទុកការកែប្រែ'),
-                  onPressed: () async {
-                    if (s.preachDharma && s.selectedPreachers.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'សូមជ្រើសរើសព្រះសង្ឃសម្រាប់សម្ដែងធម្មទេសនា',
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-                    if (s.preceptsType != null &&
-                        s.selectedPreceptGivers.isEmpty) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'សូមជ្រើសរើសព្រះសង្ឃសម្រាប់ប្រទានសីល',
-                          ),
-                        ),
-                      );
-                      return;
-                    }
-                    final ok = await s.copyAndSave();
-                    if (!context.mounted) return;
-                    if (!ok) {
-                      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                        content: Text(
-                          'ព្រះសង្ឃ ឬអាចារ្យជាន់ពេលគ្នា — មិនបានរក្សាទុក',
-                        ),
-                      ));
-                      return;
-                    }
-                    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-                        content:
-                            Text('បាន Copy និងរក្សាទុកប្រវត្តិរួចរាល់ ✔')));
-                    Navigator.popUntil(context, (r) => r.isFirst);
-                  },
+                  icon: _isSaving
+                      ? const SizedBox.square(
+                          dimension: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.copy),
+                  label: Text(_isSaving
+                      ? 'កំពុងរក្សាទុក...'
+                      : s.editingId == null
+                          ? 'Copy សារ និងរក្សាទុកប្រវត្តិ'
+                          : 'Copy សារ និងរក្សាទុកការកែប្រែ'),
+                  onPressed: _isSaving
+                      ? null
+                      : () async {
+                          if (s.preachDharma && s.selectedPreachers.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'សូមជ្រើសរើសព្រះសង្ឃសម្រាប់សម្ដែងធម្មទេសនា',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          if (s.preceptsType != null &&
+                              s.selectedPreceptGivers.isEmpty) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                  'សូមជ្រើសរើសព្រះសង្ឃសម្រាប់ប្រទានសីល',
+                                ),
+                              ),
+                            );
+                            return;
+                          }
+                          setState(() => _isSaving = true);
+                          late final bool ok;
+                          try {
+                            ok = await s.copyAndSave();
+                          } catch (error) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                SnackBar(
+                                    content:
+                                        Text('មិនអាចរក្សាទុកបានទេ៖ $error')),
+                              );
+                            }
+                            return;
+                          } finally {
+                            if (mounted) setState(() => _isSaving = false);
+                          }
+                          if (!context.mounted) return;
+                          if (!ok) {
+                            ScaffoldMessenger.of(context)
+                                .showSnackBar(const SnackBar(
+                              content: Text(
+                                'ព្រះសង្ឃ ឬអាចារ្យជាន់ពេលគ្នា — មិនបានរក្សាទុក',
+                              ),
+                            ));
+                            return;
+                          }
+                          ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                  content: Text(
+                                      'បាន Copy និងរក្សាទុកប្រវត្តិរួចរាល់ ✔')));
+                          Navigator.popUntil(context, (r) => r.isFirst);
+                        },
                 ),
               ),
             ],

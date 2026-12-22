@@ -1,5 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+void unfocusOnTapOutside(PointerDownEvent _) {
+  FocusManager.instance.primaryFocus?.unfocus();
+}
+
 const _dropdownMenuDefaultHorizontalInset = 16.0;
 
 const appInputTextStyle = TextStyle(
@@ -11,9 +15,11 @@ const appInputTextStyle = TextStyle(
 );
 
 class AppInputFocusGlow extends StatefulWidget {
-  const AppInputFocusGlow({required this.child, super.key});
+  const AppInputFocusGlow(
+      {required this.child, this.enabled = true, super.key});
 
   final Widget child;
+  final bool enabled;
 
   @override
   State<AppInputFocusGlow> createState() => _AppInputFocusGlowState();
@@ -33,7 +39,7 @@ class _AppInputFocusGlowState extends State<AppInputFocusGlow> {
         duration: const Duration(milliseconds: 150),
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(10),
-          boxShadow: _focused
+          boxShadow: _focused && widget.enabled
               ? [
                   BoxShadow(
                     color: focusColor.withValues(alpha: 0.24),

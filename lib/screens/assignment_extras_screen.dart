@@ -156,7 +156,8 @@ class AssignmentExtrasScreen extends StatelessWidget {
       String range(Map<String, dynamic> conflict) {
         final start = conflict['start_min'] as int;
         final end = conflict['end_min'] as int;
-        return '${khTime(TimeOfDay(hour: start ~/ 60, minute: start % 60))} - '
+        return '${khDate(DateTime.parse(conflict['task_date'] as String))} · '
+            '${khTime(TimeOfDay(hour: start ~/ 60, minute: start % 60))} - '
             '${khTime(TimeOfDay(hour: end ~/ 60, minute: end % 60))}';
       }
 

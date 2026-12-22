@@ -3,8 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/reminder_preset.dart';
-import '../core/input_styles.dart';
 import '../services/notification_service.dart';
+import '../widgets/app_dropdown_button_form_field.dart';
 import '../widgets/dialogs.dart';
 import '../widgets/reminder_preset_dialog.dart';
 

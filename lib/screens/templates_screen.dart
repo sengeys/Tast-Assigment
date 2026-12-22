@@ -5,14 +5,17 @@ import 'package:provider/provider.dart';
 
 import '../core/khmer.dart';
 import '../core/khmer_lunar.dart';
-import '../core/input_styles.dart';
 import '../core/roles.dart';
 import '../core/statuses.dart';
+import '../core/template_schedule.dart';
 import '../data/db.dart';
 import '../services/notification_service.dart';
 import '../state/app_state.dart';
 import '../widgets/dialogs.dart';
+import '../widgets/app_dropdown_button_form_field.dart';
+import '../widgets/app_text_field.dart';
 import '../widgets/reminder_preset_picker.dart';
+import '../widgets/schedule_editor.dart';
 import 'details_screen.dart';
 
 enum TemplateFilter { temporary, permanent, archived }
@@ -22,8 +25,10 @@ enum _TemplateCreationChoice { blank }
 enum _TemplateAction { use, edit, reminder, delete, select }
 
 // ---------------- 1. Templates (គំរូការងារ) ----------------
-List<String> roleOptionsOf(AppState s) =>
-    [...roleOrder, ...s.roles.where((x) => !roleOrder.contains(x))];
+List<String> roleOptionsOf(AppState s) => [
+      ...roleOrder,
+      ...s.roles.where((x) => !roleOrder.contains(x)),
+    ];
 
 List<Map<String, dynamic>> _newestFirstTemplates(
   Iterable<Map<String, dynamic>> templates,
@@ -40,8 +45,30 @@ class TemplatesScreen extends StatefulWidget {
 
 class _TemplatesScreenState extends State<TemplatesScreen> {
   TemplateFilter filter = TemplateFilter.temporary;
+  final PageController _filterController = PageController();
   final Set<int> _selectedTemplateIds = {};
   bool _selectionMode = false;
+
+  @override
+  void dispose() {
+    _filterController.dispose();
+    super.dispose();
+  }
+
+  void _selectFilter(TemplateFilter selectedFilter) {
+    if (filter != selectedFilter) {
+      setState(() => filter = selectedFilter);
+    }
+
+    final index = TemplateFilter.values.indexOf(selectedFilter);
+    if (_filterController.hasClients && _filterController.page != index) {
+      _filterController.animateToPage(
+        index,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    }
+  }
 
   void _toggleTemplateSelection(Map<String, dynamic> template) {
     final id = template['id'] as int;
@@ -69,9 +96,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   void _editTemplate(Map<String, dynamic> template) {
     Navigator.push(
       context,
-      MaterialPageRoute(
-        builder: (_) => TemplateEditScreen(template: template),
-      ),
+      MaterialPageRoute(builder: (_) => TemplateEditScreen(template: template)),
     );
   }
 
@@ -80,6 +105,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     Map<String, dynamic> template,
   ) async {
     final archived = template['archived'] == 1;
+    const canDelete = true;
     final action = await showModalBottomSheet<_TemplateAction>(
       context: context,
       builder: (sheetContext) => SafeArea(
@@ -110,16 +136,20 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               onTap: () =>
                   Navigator.pop(sheetContext, _TemplateAction.reminder),
             ),
-            ListTile(
-              leading: const Icon(Icons.delete_outline),
-              title: const Text('លុបគំរូ'),
-              onTap: () => Navigator.pop(sheetContext, _TemplateAction.delete),
-            ),
-            ListTile(
-              leading: const Icon(Icons.checklist),
-              title: const Text('ជ្រើសរើស'),
-              onTap: () => Navigator.pop(sheetContext, _TemplateAction.select),
-            ),
+            if (canDelete)
+              ListTile(
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('លុបគំរូ'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, _TemplateAction.delete),
+              ),
+            if (canDelete)
+              ListTile(
+                leading: const Icon(Icons.checklist),
+                title: const Text('ជ្រើសរើស'),
+                onTap: () =>
+                    Navigator.pop(sheetContext, _TemplateAction.select),
+              ),
           ],
         ),
       ),
@@ -134,7 +164,11 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
       case _TemplateAction.reminder:
         await _setTemplateReminder(state, template);
       case _TemplateAction.delete:
-        await _deleteTemplates(state, {template['id'] as int},
+        await _deleteTemplates(
+            state,
+            {
+              template['id'] as int,
+            },
             templateTitle: (template['title'] ?? '').toString());
       case _TemplateAction.select:
         _toggleTemplateSelection(template);
@@ -160,15 +194,25 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
         .where((item) => item.id == selectedId)
         .firstOrNull;
     if (!mounted) return;
-    if (date != null &&
-        startHour != null &&
-        startMinute != null &&
-        preset != null) {
-      final eventAt =
-          DateTime(date.year, date.month, date.day, startHour, startMinute);
-      if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
-        showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
-        return;
+    if (preset != null) {
+      final sessions = templateSessionsFromRecord(template);
+      final times = sessions.isNotEmpty
+          ? [
+              for (final session in sessions)
+                DateTime(session.date.year, session.date.month,
+                    session.date.day, session.start.hour, session.start.minute),
+            ]
+          : date != null && startHour != null && startMinute != null
+              ? [
+                  DateTime(
+                      date.year, date.month, date.day, startHour, startMinute)
+                ]
+              : <DateTime>[];
+      for (final eventAt in times) {
+        if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
+          showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
+          return;
+        }
       }
     }
 
@@ -204,25 +248,13 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
     );
     if (confirmed != true) return;
 
-    final database = await Db.instance;
-    await database.transaction((transaction) async {
-      for (final id in ids) {
-        await transaction.delete(
-          'templates',
-          where: 'id = ?',
-          whereArgs: [id],
-        );
-      }
-    });
+    await Db.deleteMany('templates', ids);
     if (mounted) _cancelSelection();
     await state.load();
     await NotificationService.instance.rescheduleAll();
   }
 
-  String _templateSubtitle(
-    AppState state,
-    Map<String, dynamic> template,
-  ) {
+  String _templateSubtitle(AppState state, Map<String, dynamic> template) {
     String? leaderName;
     for (final leader in state.leaders) {
       if (leader['id'] == template['leader_id']) {
@@ -245,8 +277,10 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
 
   Future<void> _createTemplate(AppState state) async {
     final permanentTemplates = _newestFirstTemplates(
-      state.templates.where((template) =>
-          template['is_temporary'] != 1 && template['archived'] != 1),
+      state.templates.where(
+        (template) =>
+            template['is_temporary'] != 1 && template['archived'] != 1,
+      ),
     );
     Widget pickerTile({
       required IconData icon,
@@ -275,11 +309,7 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
             ),
             subtitle: subtitle == null
                 ? null
-                : Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
+                : Text(subtitle, maxLines: 2, overflow: TextOverflow.ellipsis),
             trailing: showArrow
                 ? const Icon(
                     Icons.arrow_forward_ios,
@@ -327,10 +357,8 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
             child: const Text('បិទ'),
           ),
           FilledButton.icon(
-            onPressed: () => Navigator.pop(
-              dialogContext,
-              _TemplateCreationChoice.blank,
-            ),
+            onPressed: () =>
+                Navigator.pop(dialogContext, _TemplateCreationChoice.blank),
             icon: const Icon(Icons.add),
             label: const Text('បង្កើតថ្មីសុទ្ធ'),
           ),
@@ -356,20 +384,13 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final visibleTemplates = _newestFirstTemplates(
-      s.templates.where((t) {
-        final archived = t['archived'] == 1;
-        final temporary = t['is_temporary'] == 1;
-        switch (filter) {
-          case TemplateFilter.temporary:
-            return temporary && !archived;
-          case TemplateFilter.permanent:
-            return !temporary && !archived;
-          case TemplateFilter.archived:
-            return archived;
-        }
-      }),
-    );
+    const canDelete = true;
+    final temporaryTemplateCount = s.templates
+        .where(
+          (template) =>
+              template['is_temporary'] == 1 && template['archived'] != 1,
+        )
+        .length;
     String leaderOf(Object? id) {
       for (final l in s.leaders) {
         if (l['id'] == id) return l['name'] as String;
@@ -392,169 +413,174 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               : 'គំរូព្រះសង្ឃទៅបុណ្យ',
         ),
         actions: [
-          if (_selectionMode && _selectedTemplateIds.isNotEmpty)
+          if (canDelete && _selectionMode && _selectedTemplateIds.isNotEmpty)
             IconButton(
               icon: const Icon(Icons.delete_outline),
               tooltip: 'លុបគំរូដែលបានជ្រើសរើស',
-              onPressed: () => _deleteTemplates(
-                s,
-                Set<int>.of(_selectedTemplateIds),
-              ),
+              onPressed: () =>
+                  _deleteTemplates(s, Set<int>.of(_selectedTemplateIds)),
             ),
         ],
       ),
       body: Column(
         children: [
           if (!_selectionMode)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Wrap(
-                spacing: 8,
-                children: [
-                  ChoiceChip(
-                    label: const Text('បណ្ដោះអាសន្ន'),
-                    selected: filter == TemplateFilter.temporary,
-                    onSelected: (_) =>
-                        setState(() => filter = TemplateFilter.temporary),
-                  ),
-                  ChoiceChip(
-                    label: const Text('អចិន្ត្រៃយ៍'),
-                    selected: filter == TemplateFilter.permanent,
-                    onSelected: (_) =>
-                        setState(() => filter = TemplateFilter.permanent),
-                  ),
-                  ChoiceChip(
-                    label: const Text('បានប្រើរួច'),
-                    selected: filter == TemplateFilter.archived,
-                    onSelected: (_) =>
-                        setState(() => filter = TemplateFilter.archived),
-                  ),
-                ],
-              ),
+            _TemplateFilterBar(
+              selectedFilter: filter,
+              temporaryCount: temporaryTemplateCount,
+              onSelected: _selectFilter,
             ),
           Expanded(
-            child: visibleTemplates.isEmpty
-                ? Center(
-                    child: Text(
-                      switch (filter) {
-                        TemplateFilter.temporary =>
-                          'មិនទាន់មានគំរូបណ្ដោះអាសន្ន ចុច + ដើម្បីបន្ថែម',
-                        TemplateFilter.permanent => 'មិនទាន់មានគំរូអចិន្ត្រៃយ៍',
-                        TemplateFilter.archived =>
-                          'មិនទាន់មានគំរូដែលបានប្រើរួច',
-                      },
-                      textAlign: TextAlign.center,
-                    ),
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.only(top: 8, bottom: 88),
-                    itemCount: visibleTemplates.length,
-                    itemBuilder: (context, index) {
-                      final template = visibleTemplates[index];
-                      final id = template['id'] as int;
-                      final archived = template['archived'] == 1;
-                      final selected = _selectedTemplateIds.contains(id);
-                      final colors = Theme.of(context).colorScheme;
-                      final borderRadius = BorderRadius.circular(12);
-                      final startTime =
-                          (template['start_time'] ?? '').toString();
-                      final endTime = (template['end_time'] ?? '').toString();
-                      final subtitle = [
-                        if (startTime.isNotEmpty || endTime.isNotEmpty)
-                          'ម៉ោង ${startTime.isNotEmpty ? startTime : '—'}'
-                              '${endTime.isNotEmpty ? ' - $endTime' : ''}',
-                        [
-                          if (leaderOf(template['leader_id']).isNotEmpty)
-                            'អាចារ្យ: ${leaderOf(template['leader_id'])}',
-                          if ((template['place'] ?? '').toString().isNotEmpty)
-                            'ទីតាំង: ${template['place']}',
-                        ].where((value) => value.isNotEmpty).join(' • '),
-                        if ((template['note'] ?? '').toString().isNotEmpty)
-                          'បញ្ជាក់: ${template['note']}',
-                      ].where((value) => value.isNotEmpty).join('\n');
+            child: PageView.builder(
+              controller: _filterController,
+              itemCount: TemplateFilter.values.length,
+              physics:
+                  _selectionMode ? const NeverScrollableScrollPhysics() : null,
+              onPageChanged: (index) {
+                final selectedFilter = TemplateFilter.values[index];
+                if (filter != selectedFilter) {
+                  setState(() => filter = selectedFilter);
+                }
+              },
+              itemBuilder: (context, filterIndex) {
+                final pageFilter = TemplateFilter.values[filterIndex];
+                final visibleTemplates = _newestFirstTemplates(
+                  s.templates.where((template) {
+                    final archived = template['archived'] == 1;
+                    final temporary = template['is_temporary'] == 1;
+                    return switch (pageFilter) {
+                      TemplateFilter.temporary => temporary && !archived,
+                      TemplateFilter.permanent => !temporary && !archived,
+                      TemplateFilter.archived => archived,
+                    };
+                  }),
+                );
 
-                      return Container(
-                        margin: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? colors.primaryContainer
-                              : archived
-                                  ? Colors.white
-                                  : Color.lerp(
-                                      Colors.white,
-                                      colors.primaryContainer,
-                                      0.45,
-                                    ),
-                          borderRadius: borderRadius,
-                        ),
-                        child: Material(
-                          color: Colors.transparent,
-                          borderRadius: borderRadius,
-                          child: ListTile(
-                            contentPadding: const EdgeInsets.all(12),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: borderRadius,
-                            ),
-                            leading: _selectionMode
-                                ? Checkbox(
-                                    value: selected,
-                                    shape: const CircleBorder(),
-                                    activeColor: colors.primary,
-                                    side: BorderSide(color: colors.primary),
-                                    onChanged: (_) =>
-                                        _toggleTemplateSelection(template),
-                                  )
-                                : Icon(
-                                    archived
-                                        ? Icons.archive_outlined
-                                        : Icons.assignment,
-                                    color:
-                                        colors.primary.withValues(alpha: 0.60),
+                if (visibleTemplates.isEmpty) {
+                  return Center(
+                    child: Text(
+                        switch (pageFilter) {
+                          TemplateFilter.temporary =>
+                            'មិនទាន់មានគំរូបណ្ដោះអាសន្ន ចុច + ដើម្បីបន្ថែម',
+                          TemplateFilter.permanent =>
+                            'មិនទាន់មានគំរូអចិន្ត្រៃយ៍',
+                          TemplateFilter.archived =>
+                            'មិនទាន់មានគំរូដែលបានប្រើរួច',
+                        },
+                        textAlign: TextAlign.center),
+                  );
+                }
+
+                return ListView.builder(
+                  key: PageStorageKey<TemplateFilter>(pageFilter),
+                  padding: const EdgeInsets.only(top: 8, bottom: 88),
+                  itemCount: visibleTemplates.length,
+                  itemBuilder: (context, index) {
+                    final template = visibleTemplates[index];
+                    final id = template['id'] as int;
+                    final archived = template['archived'] == 1;
+                    final selected = _selectedTemplateIds.contains(id);
+                    final colors = Theme.of(context).colorScheme;
+                    final borderRadius = BorderRadius.circular(12);
+                    final startTime = (template['start_time'] ?? '').toString();
+                    final endTime = (template['end_time'] ?? '').toString();
+                    final leaderName = leaderOf(template['leader_id']);
+                    final subtitle = [
+                      if (startTime.isNotEmpty || endTime.isNotEmpty)
+                        'ម៉ោង ${startTime.isNotEmpty ? startTime : '—'}'
+                            '${endTime.isNotEmpty ? ' - $endTime' : ''}',
+                      [
+                        if (leaderName.isNotEmpty) 'អាចារ្យ: $leaderName',
+                        if ((template['place'] ?? '').toString().isNotEmpty)
+                          'ទីតាំង: ${template['place']}',
+                      ].where((value) => value.isNotEmpty).join(' • '),
+                      if ((template['note'] ?? '').toString().isNotEmpty)
+                        'បញ្ជាក់: ${template['note']}',
+                    ].where((value) => value.isNotEmpty).join('\n');
+
+                    return Container(
+                      margin: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? colors.primaryContainer
+                            : archived
+                                ? Colors.white
+                                : Color.lerp(
+                                    Colors.white,
+                                    colors.primaryContainer,
+                                    0.45,
                                   ),
-                            title: Text.rich(
-                              TextSpan(
-                                children: [
-                                  TextSpan(
-                                    text: (template['title'] ?? '').toString(),
-                                  ),
-                                  const TextSpan(text: ' • '),
-                                  TextSpan(
-                                    text: template['is_temporary'] == 1
-                                        ? 'បណ្ដោះអាសន្ន'
-                                        : 'អចិន្ត្រៃយ៍',
-                                    style: TextStyle(
-                                      color: template['is_temporary'] == 1 &&
-                                              !archived
-                                          ? Colors.orange.shade800
-                                          : null,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            subtitle: Text(
-                              subtitle,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            isThreeLine: true,
-                            onTap: _selectionMode
-                                ? () => _toggleTemplateSelection(template)
-                                : archived
-                                    ? null
-                                    : () => _useTemplate(s, template),
-                            onLongPress: _selectionMode
-                                ? () => _toggleTemplateSelection(template)
-                                : () => _showTemplateActions(s, template),
+                        borderRadius: borderRadius,
+                      ),
+                      child: Material(
+                        color: Colors.transparent,
+                        borderRadius: borderRadius,
+                        child: ListTile(
+                          contentPadding: const EdgeInsets.all(12),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: borderRadius,
                           ),
+                          leading: _selectionMode
+                              ? Checkbox(
+                                  value: selected,
+                                  shape: const CircleBorder(),
+                                  activeColor: colors.primary,
+                                  side: BorderSide(color: colors.primary),
+                                  onChanged: (_) =>
+                                      _toggleTemplateSelection(template),
+                                )
+                              : Icon(
+                                  archived
+                                      ? Icons.archive_outlined
+                                      : Icons.assignment,
+                                  color: colors.primary.withValues(alpha: 0.60),
+                                ),
+                          title: Text.rich(
+                            TextSpan(
+                              children: [
+                                TextSpan(
+                                  text: (template['title'] ?? '').toString(),
+                                ),
+                                const TextSpan(text: ' • '),
+                                TextSpan(
+                                  text: template['is_temporary'] == 1
+                                      ? 'បណ្ដោះអាសន្ន'
+                                      : 'អចិន្ត្រៃយ៍',
+                                  style: TextStyle(
+                                    color: template['is_temporary'] == 1 &&
+                                            !archived
+                                        ? Colors.orange.shade800
+                                        : null,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          subtitle: Text(
+                            subtitle,
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          isThreeLine: true,
+                          onTap: _selectionMode
+                              ? () => _toggleTemplateSelection(template)
+                              : archived
+                                  ? null
+                                  : () => _useTemplate(s, template),
+                          onLongPress: _selectionMode
+                              ? () => _toggleTemplateSelection(template)
+                              : () => _showTemplateActions(s, template),
                         ),
-                      );
-                    },
-                  ),
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
           ),
         ],
       ),
@@ -566,6 +592,157 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
               child: const Icon(Icons.assignment_add),
               onPressed: () => _createTemplate(s),
             ),
+    );
+  }
+}
+
+class _TemplateFilterBar extends StatefulWidget {
+  const _TemplateFilterBar({
+    required this.selectedFilter,
+    required this.temporaryCount,
+    required this.onSelected,
+  });
+
+  final TemplateFilter selectedFilter;
+  final int temporaryCount;
+  final ValueChanged<TemplateFilter> onSelected;
+
+  @override
+  State<_TemplateFilterBar> createState() => _TemplateFilterBarState();
+}
+
+class _TemplateFilterBarState extends State<_TemplateFilterBar> {
+  static const _labels = ['បណ្ដោះអាសន្ន', 'អចិន្ត្រៃយ៍', 'បានប្រើរួច'];
+  static const _icons = [
+    Icons.event_note_outlined,
+    Icons.push_pin_outlined,
+    Icons.archive_outlined,
+  ];
+
+  final List<GlobalKey> _chipKeys = List.generate(
+    TemplateFilter.values.length,
+    (_) => GlobalKey(),
+  );
+
+  @override
+  void didUpdateWidget(covariant _TemplateFilterBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedFilter != widget.selectedFilter) {
+      _ensureSelectedChipVisible(widget.selectedFilter.index);
+    }
+  }
+
+  void _ensureSelectedChipVisible(int index) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final itemContext = _chipKeys[index].currentContext;
+      if (itemContext == null) return;
+      Scrollable.ensureVisible(
+        itemContext,
+        alignment: 0.5,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final backgroundColor = Theme.of(context).colorScheme.surfaceContainerLow;
+    const borderRadius = BorderRadius.all(Radius.circular(16));
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: backgroundColor,
+          borderRadius: borderRadius,
+        ),
+        child: SizedBox(
+          height: 48,
+          child: ClipRRect(
+            borderRadius: borderRadius,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: ClipRect(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: Row(
+                        children: [
+                          for (var index = 0; index < _labels.length; index++)
+                            _buildChip(index),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 0,
+                  child: IgnorePointer(
+                    child: ColoredBox(color: backgroundColor),
+                  ),
+                ),
+                Positioned(
+                  right: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: 0,
+                  child: IgnorePointer(
+                    child: ColoredBox(color: backgroundColor),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildChip(int index) {
+    final selectedFilter = TemplateFilter.values[index];
+    final showCount =
+        selectedFilter == TemplateFilter.temporary && widget.temporaryCount > 0;
+
+    return Padding(
+      key: _chipKeys[index],
+      padding: const EdgeInsets.only(right: 4, left: 4),
+      child: ChoiceChip(
+        avatar: Icon(_icons[index], size: 18),
+        showCheckmark: false,
+        side: const BorderSide(style: BorderStyle.none),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide.none,
+        ),
+        label: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(_labels[index]),
+            if (showCount) ...[
+              Transform.translate(
+                offset: const Offset(10, -6),
+                child: Badge(
+                  label: Text(
+                    widget.temporaryCount > 99
+                        ? '99+'
+                        : '${widget.temporaryCount}',
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+        selected: widget.selectedFilter == selectedFilter,
+        onSelected: (_) {
+          widget.onSelected(selectedFilter);
+          _ensureSelectedChipVisible(index);
+        },
+      ),
     );
   }
 }
@@ -586,6 +763,7 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   late final TextEditingController note;
   String role = '';
   TimeOfDay? start, end;
+  List<TemplateSession> scheduledSessions = [];
   int? leaderId;
   String? place;
   bool isTemporary = true;
@@ -608,6 +786,8 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     role = (t?['role'] ?? '').toString();
     start = parseTime(t?['start_time']);
     end = parseTime(t?['end_time']);
+    final savedSessions = templateSessionsFromRecord(t ?? const {});
+    if (savedSessions.length > 1) scheduledSessions = savedSessions;
     leaderId = t?['leader_id'] as int?;
     final pl = (t?['place'] ?? '').toString();
     place = pl.isEmpty ? null : pl;
@@ -628,21 +808,35 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
     }
     final state = context.read<AppState>();
     final nav = Navigator.of(context);
-    final selectedLeaderId = state.leaders.any((leader) =>
-            leader['id'] == leaderId && canAttendAsLeader(leader['status']))
+    final selectedLeaderId = state.leaders.any(
+      (leader) =>
+          leader['id'] == leaderId && canAttendAsLeader(leader['status']),
+    )
         ? leaderId
         : null;
-    if (start != null && reminderPresetId != null) {
+    final sessions = scheduledSessions.isNotEmpty
+        ? scheduledSessions
+        : start != null && end != null
+            ? [TemplateSession(date: date, start: start!, end: end!)]
+            : <TemplateSession>[];
+    if (sessions.isNotEmpty && reminderPresetId != null) {
       final preset = (await NotificationService.instance.loadReminderPresets())
           .where((item) => item.id == reminderPresetId)
           .firstOrNull;
       if (!mounted) return;
       if (preset != null) {
-        final eventAt = DateTime(date.year, date.month, date.day)
-            .add(Duration(hours: start!.hour, minutes: start!.minute));
-        if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
-          showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
-          return;
+        for (final session in sessions) {
+          final eventAt = DateTime(
+            session.date.year,
+            session.date.month,
+            session.date.day,
+            session.start.hour,
+            session.start.minute,
+          );
+          if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
+            showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
+            return;
+          }
         }
       }
     }
@@ -660,11 +854,11 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       'reminder_preset_id': reminderPresetId ??
           (asTemporaryCopy || isTemporary ? 'evening' : null),
     };
-    if (widget.template == null || asTemporaryCopy) {
-      await Db.insert('templates', v);
-    } else {
-      await Db.update('templates', widget.template!['id'] as int, v);
-    }
+    await Db.saveTemplate(
+      v,
+      sessions,
+      id: asTemporaryCopy ? null : widget.template?['id'] as int?,
+    );
     await state.load();
     await NotificationService.instance.rescheduleAll();
     nav.pop(true);
@@ -699,15 +893,21 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   }
 
   Widget _timeTile(
-      String label, TimeOfDay? t, ValueChanged<TimeOfDay?> onPick) {
+    String label,
+    TimeOfDay? t,
+    ValueChanged<TimeOfDay?> onPick,
+  ) {
     return ListTile(
       tileColor: Colors.white,
       shape: RoundedRectangleBorder(
-          side: const BorderSide(color: Colors.grey),
-          borderRadius: BorderRadius.circular(10)),
+        side: const BorderSide(color: Colors.grey),
+        borderRadius: BorderRadius.circular(10),
+      ),
       title: Text(label, style: const TextStyle(fontSize: 12)),
-      subtitle: Text(t == null ? '—' : khTime(t),
-          style: const TextStyle(fontSize: 16, color: Color(0xFF19191D))),
+      subtitle: Text(
+        t == null ? '—' : khTime(t),
+        style: const TextStyle(fontSize: 16, color: Color(0xFF19191D)),
+      ),
       // trailing: t == null
       //     ? null
       //     : IconButton(
@@ -715,8 +915,9 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
       //         onPressed: () => onPick(null)),
       onTap: () async {
         final r = await showTimePicker(
-            context: context,
-            initialTime: t ?? const TimeOfDay(hour: 7, minute: 0));
+          context: context,
+          initialTime: t ?? const TimeOfDay(hour: 7, minute: 0),
+        );
         if (r != null) onPick(r);
       },
     );
@@ -725,10 +926,20 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final eligibleLeaders =
-        s.leaders.where((leader) => canAttendAsLeader(leader['status']));
-    final options =
-        <String>{...roleOptionsOf(s), if (role.isNotEmpty) role}.toList();
+    final eligibleLeaders = s.leaders.where(
+      (leader) => canAttendAsLeader(leader['status']),
+    );
+    final options = <String>{
+      ...roleOptionsOf(s),
+      if (role.isNotEmpty) role,
+    }.toList();
+    final festivalTitles = <String>{
+      for (final record in [...s.history, ...s.templates])
+        if ((record['title'] ?? '').toString().trim().isNotEmpty)
+          (record['title'] ?? '').toString().trim(),
+      if (title.text.trim().isNotEmpty) title.text.trim(),
+    }.toList()
+      ..sort();
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.template == null ? 'គំរូថ្មី' : 'កែគំរូ'),
@@ -739,43 +950,52 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             onPressed: _chooseReminderPreset,
           ),
           IconButton(
-              icon: const Icon(Icons.check),
-              tooltip: 'រក្សាទុក',
-              onPressed: _save),
+            icon: const Icon(Icons.check),
+            tooltip: 'រក្សាទុក',
+            onPressed: _save,
+          ),
         ],
       ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          AppInputFocusGlow(
-            child: TextField(
-              controller: title,
-              style: appInputTextStyle,
-              decoration: const InputDecoration(
-                labelText: 'ឈ្មោះបុណ្យ',
-                hintText: 'ឧ. សង្ឃទាន...',
-                border: OutlineInputBorder(),
-              ),
+          AppDropdownButtonFormField<String>(
+            initialValue:
+                festivalTitles.contains(title.text) ? title.text : null,
+            searchable: true,
+            searchLabel: (value) => value ?? '',
+            onCreateItem: (name) async => name,
+            hint: const Text('ជ្រើសរើសឈ្មោះបុណ្យ...'),
+            decoration: const InputDecoration(
+              labelText: 'ឈ្មោះបុណ្យ',
+              border: OutlineInputBorder(),
             ),
+            items: [
+              for (final name in festivalTitles)
+                DropdownMenuItem(value: name, child: Text(name)),
+            ],
+            onChanged: (value) => setState(() => title.text = value ?? ''),
           ),
           const SizedBox(height: 12),
-          ListTile(
-            tileColor: Colors.white,
-            shape: RoundedRectangleBorder(
+          if (scheduledSessions.isEmpty)
+            ListTile(
+              tileColor: Colors.white,
+              shape: RoundedRectangleBorder(
                 side: const BorderSide(color: Colors.grey),
-                borderRadius: BorderRadius.circular(10)),
-            leading: const Icon(Icons.calendar_today),
-            title: Text(khDateFull(date)),
-            onTap: () async {
-              final selected = await showDatePicker(
-                context: context,
-                initialDate: date,
-                firstDate: DateTime(2000),
-                lastDate: DateTime(2100),
-              );
-              if (selected != null) setState(() => date = selected);
-            },
-          ),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              leading: const Icon(Icons.calendar_today),
+              title: Text(khDateFull(date)),
+              onTap: () async {
+                final selected = await showDatePicker(
+                  context: context,
+                  initialDate: date,
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime(2100, 12, 31),
+                );
+                if (selected != null) setState(() => date = selected);
+              },
+            ),
           const SizedBox(height: 12),
           const Align(
             alignment: Alignment.centerLeft,
@@ -808,32 +1028,76 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             initialValue: role.isEmpty ? null : role,
             isExpanded: true,
             hint: const Text('ជ្រើសរើសតួនាទី...'),
+            searchable: true,
+            searchLabel: (value) => value ?? 'គ្មានតួនាទី',
             decoration: const InputDecoration(
-                labelText: 'តួនាទី (សម្រាប់ Filter ព្រះសង្ឃ)',
-                labelStyle: TextStyle(color: Colors.grey),
-                hintStyle: TextStyle(color: Colors.grey),
-                border: OutlineInputBorder()),
+              labelText: 'តួនាទី (សម្រាប់ Filter ព្រះសង្ឃ)',
+              labelStyle: TextStyle(color: Colors.grey),
+              hintStyle: TextStyle(color: Colors.grey),
+              border: OutlineInputBorder(),
+            ),
             items: [
               const DropdownMenuItem<String?>(
-                  value: null,
-                  child: Text('គ្មានតួនាទី',
-                      style: TextStyle(color: Colors.grey))),
+                value: null,
+                child: Text(
+                  'គ្មានតួនាទី',
+                  style: TextStyle(color: Colors.grey),
+                ),
+              ),
               for (final x in options)
                 DropdownMenuItem<String?>(value: x, child: Text(x)),
             ],
             onChanged: (v) => setState(() => role = v ?? ''),
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                  child: _timeTile('ម៉ោងចាប់ផ្តើម', start,
-                      (t) => setState(() => start = t))),
-              const SizedBox(width: 8),
-              Expanded(
+          if (scheduledSessions.isEmpty)
+            Row(
+              children: [
+                Expanded(
                   child: _timeTile(
-                      'ម៉ោងបញ្ចប់', end, (t) => setState(() => end = t))),
-            ],
+                    'ម៉ោងចាប់ផ្តើម',
+                    start,
+                    (t) => setState(() => start = t),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _timeTile(
+                    'ម៉ោងបញ្ចប់',
+                    end,
+                    (t) => setState(() => end = t),
+                  ),
+                ),
+              ],
+            ),
+          if (scheduledSessions.isNotEmpty)
+            for (final session in scheduledSessions)
+              ListTile(
+                leading: const Icon(Icons.calendar_today),
+                title: Text(khDate(session.date)),
+                subtitle: Text(
+                  '${khTime(session.start)} - ${khTime(session.end)}',
+                ),
+              ),
+          TextButton.icon(
+            onPressed: () async {
+              final sessions = await showScheduleEditor(
+                context,
+                sessions: scheduledSessions,
+                date: date,
+                start: start,
+                end: end,
+              );
+              if (!mounted || sessions == null) return;
+              setState(() {
+                scheduledSessions = sessions.length > 1 ? sessions : [];
+                date = sessions.first.date;
+                start = sessions.first.start;
+                end = sessions.first.end;
+              });
+            },
+            icon: const Icon(Icons.edit_calendar_outlined),
+            label: const Text('បន្ថែមថ្ងៃ និងពេលវេលា'),
           ),
           const SizedBox(height: 12),
           Row(
@@ -845,31 +1109,49 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                       ? leaderId
                       : null,
                   hint: const Text('ជ្រើសរើសអាចារ្យ...'),
+                  searchable: true,
+                  searchLabel: (value) => value == null
+                      ? 'គ្មានអាចារ្យ'
+                      : eligibleLeaders
+                          .firstWhere(
+                            (leader) => leader['id'] == value,
+                          )['name']
+                          .toString(),
                   decoration: const InputDecoration(
-                      labelText: 'អាចារ្យ', border: OutlineInputBorder()),
+                    labelText: 'អាចារ្យ',
+                    border: OutlineInputBorder(),
+                  ),
                   items: [
                     const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('គ្មានអាចារ្យ',
-                            style: TextStyle(color: Colors.grey))),
+                      value: null,
+                      child: Text(
+                        'គ្មានអាចារ្យ',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
                     for (final l in eligibleLeaders)
                       DropdownMenuItem<int?>(
-                          value: l['id'] as int, child: Text(l['name'])),
+                        value: l['id'] as int,
+                        child: Text(l['name']),
+                      ),
                   ],
                   onChanged: (v) => setState(() => leaderId = v),
                 ),
               ),
-              SizedBox(
-                width: 12,
-              ),
+              SizedBox(width: 12),
               IconButton(
                 padding: EdgeInsets.all(14),
                 style: IconButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(color: Colors.grey.shade400)),
-                    backgroundColor: Color.lerp(
-                        Theme.of(context).primaryColor, Colors.white, 1)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    side: BorderSide(color: Colors.grey.shade400),
+                  ),
+                  backgroundColor: Color.lerp(
+                    Theme.of(context).primaryColor,
+                    Colors.white,
+                    1,
+                  ),
+                ),
                 icon: const Icon(Icons.add_circle_outline),
                 tooltip: 'បន្ថែមអាចារ្យថ្មី',
                 onPressed: () => _addLeader(s),
@@ -885,31 +1167,43 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
                   initialValue:
                       s.places.any((x) => x['name'] == place) ? place : null,
                   hint: const Text('ជ្រើសរើសទីតាំង...'),
+                  searchable: true,
+                  searchLabel: (value) => value ?? 'គ្មានទីតាំង',
                   decoration: const InputDecoration(
-                      labelText: 'ទីតាំង', border: OutlineInputBorder()),
+                    labelText: 'ទីតាំង',
+                    border: OutlineInputBorder(),
+                  ),
                   items: [
                     const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('គ្មានទីតាំង',
-                            style: TextStyle(color: Colors.grey))),
+                      value: null,
+                      child: Text(
+                        'គ្មានទីតាំង',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
                     for (final x in s.places)
                       DropdownMenuItem<String?>(
-                          value: x['name'] as String, child: Text(x['name'])),
+                        value: x['name'] as String,
+                        child: Text(x['name']),
+                      ),
                   ],
                   onChanged: (v) => setState(() => place = v),
                 ),
               ),
-              SizedBox(
-                width: 12,
-              ),
+              SizedBox(width: 12),
               IconButton(
                 padding: EdgeInsets.all(14),
                 style: IconButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        side: BorderSide(color: Colors.grey.shade400),
-                        borderRadius: BorderRadius.circular(10)),
-                    backgroundColor: Color.lerp(
-                        Theme.of(context).primaryColor, Colors.white, 1)),
+                  shape: RoundedRectangleBorder(
+                    side: BorderSide(color: Colors.grey.shade400),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  backgroundColor: Color.lerp(
+                    Theme.of(context).primaryColor,
+                    Colors.white,
+                    1,
+                  ),
+                ),
                 icon: const Icon(Icons.add_circle_outline),
                 tooltip: 'បន្ថែមទីតាំងថ្មី',
                 onPressed: () => _addPlace(s),
@@ -917,24 +1211,22 @@ class _TemplateEditScreenState extends State<TemplateEditScreen> {
             ],
           ),
           const SizedBox(height: 12),
-          AppInputFocusGlow(
-            child: TextField(
-              controller: note,
-              minLines: 2,
-              maxLines: null,
-              style: appInputTextStyle,
-              decoration: const InputDecoration(
-                labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
-                hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',
-                border: OutlineInputBorder(),
-              ),
+          AppTextField(
+            controller: note,
+            minLines: 2,
+            maxLines: null,
+            decoration: const InputDecoration(
+              labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
+              hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',
+              border: OutlineInputBorder(),
             ),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
-              icon: const Icon(Icons.save),
-              label: const Text('រក្សាទុកគំរូ'),
-              onPressed: _save),
+            icon: const Icon(Icons.save),
+            label: const Text('រក្សាទុកគំរូ'),
+            onPressed: _save,
+          ),
           if (widget.template != null && widget.template!['is_temporary'] != 1)
             OutlinedButton.icon(
               icon: const Icon(Icons.save_as),

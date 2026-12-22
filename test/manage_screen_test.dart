@@ -31,15 +31,20 @@ void main() {
       },
     ];
 
-  testWidgets('tapping a name opens status-only editor', (tester) async {
+  testWidgets('tapping a name opens the record and enables editing on request',
+      (tester) async {
     await pumpManageScreen(tester, stateWithOneMonk());
 
     await tester.tap(find.byType(ListTile).first);
     await tester.pumpAndSettle();
 
-    expect(find.text('កែប្រែស្ថានភាព'), findsOneWidget);
-    expect(find.text('លាចាកសិក្ខាបទ'), findsOneWidget);
-    expect(find.byType(TextField), findsNothing);
+    expect(find.text('កែប្រែព្រះសង្ឃ'), findsOneWidget);
+    expect(
+        tester.widget<TextField>(find.byType(TextField).first).enabled, false);
+    await tester.tap(find.byTooltip('កែប្រែព័ត៌មាន'));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<TextField>(find.byType(TextField).first).enabled, true);
   });
 
   testWidgets('long-press edit action opens the full record editor',
@@ -51,8 +56,7 @@ void main() {
     await tester.tap(find.text('កែប្រែ'));
     await tester.pumpAndSettle();
 
-    expect(find.byType(TextField), findsNWidgets(2));
-    expect(find.text('វស្សា'), findsNothing);
     expect(find.text('កែប្រែព្រះសង្ឃ'), findsOneWidget);
+    expect(find.byTooltip('កែប្រែព័ត៌មាន'), findsOneWidget);
   });
 }

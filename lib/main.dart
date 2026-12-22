@@ -43,10 +43,31 @@ class TaskApp extends StatelessWidget {
       navigatorKey: appNavigatorKey,
       title: 'កម្មវិធីចាត់ព្រះសង្ឃទៅបុណ្យ',
       debugShowCheckedModeBanner: false,
+      locale: Locale(appState.language.code),
+      supportedLocales: const [Locale('km'), Locale('en')],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
       theme: ThemeData(
         colorScheme: colorScheme,
         useMaterial3: true,
         fontFamily: 'NotoSansKhmer',
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+          style: OutlinedButton.styleFrom(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
+        textButtonTheme: TextButtonThemeData(
+          style: TextButton.styleFrom(
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          ),
+        ),
         inputDecorationTheme: InputDecorationTheme(
           filled: true,
           fillColor: Colors.white,

@@ -1,14 +1,17 @@
 // អេក្រង់ស្ថិតិការទៅធ្វើការ
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
-import 'package:sqflite/sqflite.dart';
 import 'package:syncfusion_flutter_charts/charts.dart';
 
 import '../core/khmer.dart';
 import '../core/roles.dart';
 import '../core/staff_avatar_color.dart';
-import '../data/db.dart';
+import '../core/statuses.dart';
+import '../core/template_schedule.dart';
+import '../data/local_preferences.dart';
 import '../state/app_state.dart';
 
 // ---------------- Statistics ----------------
@@ -24,7 +27,7 @@ const _khMonths = [
   'កញ្ញា',
   'តុលា',
   'វិច្ឆិកា',
-  'ធ្នូ'
+  'ធ្នូ',
 ];
 
 enum StatPeriod { day, month, year, all }
@@ -49,6 +52,7 @@ class StatsScreen extends StatefulWidget {
 class _StatsScreenState extends State<StatsScreen> {
   static const _sanghaFilter = '__sangha_group__';
   static const _vassaFilter = '__vassa_order__';
+  static const _hiddenFestivalTitlesKey = 'statsHiddenFestivalTitles';
 
   StatPeriod period = StatPeriod.month;
   StatSort sort = StatSort.most; // ពេលចូលដំបូង: ច្រើនជាងគេមុន
@@ -59,6 +63,13 @@ class _StatsScreenState extends State<StatsScreen> {
   List<_ChartPoint> chartData = [];
   int taskCount = 0;
   bool loading = true;
+  bool hasLoaded = false;
+  String? _loadError;
+  int _loadGeneration = 0;
+  final _preferences = LocalPreferences.instance;
+  Set<String> _hiddenFestivalTitles = {};
+  bool _hiddenSettingsLoaded = false;
+  AppState? _listenedState;
 
   int _countFor(Map<String, dynamic> row) {
     return switch (participationFilter) {
@@ -106,6 +117,77 @@ class _StatsScreenState extends State<StatsScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(_loadHiddenFestivalTitles());
+  }
+
+  Future<void> _loadHiddenFestivalTitles() async {
+    try {
+      _hiddenFestivalTitles =
+          (await _preferences.getStringList(_hiddenFestivalTitlesKey) ?? [])
+              .toSet();
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('មិនអាចផ្ទុកការកំណត់ស្ថិតិបានទេ៖ $error')),
+      );
+    }
+
+    if (!mounted) return;
+    _hiddenSettingsLoaded = true;
+    _load();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final state = context.read<AppState>();
+    if (_listenedState != state) {
+      _listenedState?.removeListener(_onAppStateChanged);
+      _listenedState = state;
+      state.addListener(_onAppStateChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    _listenedState?.removeListener(_onAppStateChanged);
+    super.dispose();
+  }
+
+  void _onAppStateChanged() {
+    if (_hiddenSettingsLoaded) _load();
+  }
+
+  List<String> _festivalTitles(Iterable<Map<String, dynamic>> history) {
+    final titles = <String>{};
+    for (final record in history) {
+      final title = (record['title'] ?? '').toString().trim();
+      if (title.isNotEmpty) titles.add(title);
+    }
+    return titles.toList()..sort();
+  }
+
+  Future<void> _toggleFestivalVisibility(String title) async {
+    final updatedHiddenTitles = Set<String>.of(_hiddenFestivalTitles);
+    if (!updatedHiddenTitles.add(title)) {
+      updatedHiddenTitles.remove(title);
+    }
+    final hiddenTitlesToSave = updatedHiddenTitles.toList()..sort();
+    try {
+      await _preferences.setStringList(
+        _hiddenFestivalTitlesKey,
+        hiddenTitlesToSave,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('មិនអាចរក្សាទុកការកំណត់បានទេ៖ $error')),
+      );
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() => _hiddenFestivalTitles = updatedHiddenTitles);
     _load();
   }
 
@@ -118,12 +200,12 @@ class _StatsScreenState extends State<StatsScreen> {
       case StatPeriod.month:
         return (
           f.format(DateTime(anchor.year, anchor.month, 1)),
-          f.format(DateTime(anchor.year, anchor.month + 1, 0))
+          f.format(DateTime(anchor.year, anchor.month + 1, 0)),
         );
       case StatPeriod.year:
         return (
           f.format(DateTime(anchor.year, 1, 1)),
-          f.format(DateTime(anchor.year, 12, 31))
+          f.format(DateTime(anchor.year, 12, 31)),
         );
       case StatPeriod.all:
         return (null, null);
@@ -157,70 +239,207 @@ class _StatsScreenState extends State<StatsScreen> {
     _load();
   }
 
-  Future<void> _load() async {
-    setState(() => loading = true);
-    final r = range;
-    final db = await Db.instance;
-    final data = await db.rawQuery(
-        'WITH participation AS ('
-        'SELECT history_id, staff_id, COALESCE(direct, 0) AS direct, '
-        '0 AS sermon, 0 AS precept '
-        'FROM task_staff '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 1 AS sermon, '
-        '0 AS precept FROM task_preachers '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 0 AS sermon, '
-        '1 AS precept FROM task_precept_givers'
-        '), attendance AS ('
-        'SELECT history_id, staff_id, MAX(direct) AS direct, '
-        'MAX(sermon) AS sermon, MAX(precept) AS precept '
-        'FROM participation GROUP BY history_id, staff_id'
-        ') '
-        'SELECT s.id, s.name, s.role, s.age, COUNT(h.id) AS c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.direct = 1 '
-        'THEN 1 ELSE 0 END) AS direct_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.direct = 0 '
-        'THEN 1 ELSE 0 END) AS indirect_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.sermon = 1 '
-        'THEN 1 ELSE 0 END) AS sermon_c, '
-        'SUM(CASE WHEN h.id IS NOT NULL AND a.precept = 1 '
-        'THEN 1 ELSE 0 END) AS precept_c FROM staff s '
-        'LEFT JOIN attendance a ON a.staff_id = s.id '
-        'LEFT JOIN task_history h ON h.id = a.history_id '
-        'AND h.task_date IS NOT NULL '
-        'AND (? IS NULL OR h.task_date BETWEEN ? AND ?) '
-        'GROUP BY s.id',
-        [r.$1, r.$1, r.$2]);
-    final t = await db.rawQuery(
-        'SELECT COUNT(*) AS c FROM task_history '
-        'WHERE task_date IS NOT NULL '
-        'AND (? IS NULL OR task_date BETWEEN ? AND ?)',
-        [r.$1, r.$1, r.$2]);
-    final chart = await _loadChartData(db, r);
-    if (!mounted) return;
+  void _load() {
+    final generation = ++_loadGeneration;
     setState(() {
-      rows = data;
-      taskCount = Sqflite.firstIntValue(t) ?? 0;
-      chartData = chart;
-      loading = false;
+      loading = true;
+      _loadError = null;
     });
+    unawaited(_loadData(generation));
   }
 
-  Future<List<_ChartPoint>> _loadChartData(
-      Database db, (String?, String?) dateRange) async {
+  Future<void> _loadData(int generation) async {
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted || generation != _loadGeneration) return;
+
+    try {
+      final r = range;
+      final state = context.read<AppState>();
+      final staff = state.staff;
+      final histories = state.history
+          .map((record) => _historyForRange(record, r))
+          .nonNulls
+          .toList();
+      final attendance = _attendanceRecords(state);
+      final hiddenHistoryIds = histories
+          .where(
+            (record) => _hiddenFestivalTitles.contains(
+              record['title']?.toString().trim(),
+            ),
+          )
+          .map((record) => record['id'])
+          .toSet();
+      final visibleHistories = histories
+          .where((record) => !hiddenHistoryIds.contains(record['id']))
+          .toList();
+      final visibleHistoryIds =
+          visibleHistories.map((record) => record['id']).toSet();
+      final hiddenStaffIds = <int>{};
+      Map<String, int> emptyCounts() => {
+            'c': 0,
+            'direct_c': 0,
+            'indirect_c': 0,
+            'sermon_c': 0,
+            'precept_c': 0,
+          };
+      final countsByStaff = <int, Map<String, int>>{};
+      for (var index = 0; index < attendance.length; index++) {
+        final record = attendance[index];
+        final historyId = record['history_id'];
+        if (hiddenHistoryIds.contains(historyId)) {
+          hiddenStaffIds.add(record['staff_id'] as int);
+        }
+        if (visibleHistoryIds.contains(historyId)) {
+          final staffId = record['staff_id'] as int;
+          final counts = countsByStaff.putIfAbsent(staffId, emptyCounts);
+          counts['c'] = counts['c']! + 1;
+          if (record['direct'] == 1) {
+            counts['direct_c'] = counts['direct_c']! + 1;
+          } else {
+            counts['indirect_c'] = counts['indirect_c']! + 1;
+          }
+          if (record['sermon'] == 1) {
+            counts['sermon_c'] = counts['sermon_c']! + 1;
+          }
+          if (record['precept'] == 1) {
+            counts['precept_c'] = counts['precept_c']! + 1;
+          }
+        }
+
+        if (index > 0 && index % 256 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!mounted || generation != _loadGeneration) return;
+        }
+      }
+
+      final data = <Map<String, dynamic>>[];
+      for (var index = 0; index < staff.length; index++) {
+        final person = staff[index];
+        if (hiddenStaffIds.contains(person['id']) &&
+            !countsByStaff.containsKey(person['id'])) {
+          continue;
+        }
+        final counts = countsByStaff[person['id']] ?? emptyCounts();
+        if (!shouldIncludeMonkInStats(
+          status: person['status'],
+          attendanceCount: counts['c']!,
+        )) {
+          continue;
+        }
+        data.add({
+          'id': person['id'],
+          'name': person['name'],
+          'role': person['role'],
+          'age': person['age'],
+          ...counts,
+        });
+
+        if (index > 0 && index % 256 == 0) {
+          await Future<void>.delayed(Duration.zero);
+          if (!mounted || generation != _loadGeneration) return;
+        }
+      }
+      final chart = _loadChartData(visibleHistories);
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        rows = data;
+        taskCount = visibleHistories.length;
+        chartData = chart;
+        loading = false;
+        hasLoaded = true;
+        _loadError = null;
+      });
+    } catch (error) {
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {
+        loading = false;
+        _loadError = error.toString();
+      });
+    }
+  }
+
+  bool _withinRange(Object? value, (String?, String?) dateRange) {
+    if (value == null) return false;
+    final taskDate = value.toString();
+    return dateRange.$1 == null ||
+        (taskDate.compareTo(dateRange.$1!) >= 0 &&
+            taskDate.compareTo(dateRange.$2!) <= 0);
+  }
+
+  Map<String, dynamic>? _historyForRange(
+    Map<String, dynamic> record,
+    (String?, String?) dateRange,
+  ) {
+    final sessions = templateSessionsFromRecord(record)
+        .where(
+          (session) => _withinRange(
+            DateFormat('yyyy-MM-dd').format(session.date),
+            dateRange,
+          ),
+        )
+        .toList()
+      ..sort((a, b) {
+        final date = a.date.compareTo(b.date);
+        if (date != 0) return date;
+        return (a.start.hour * 60 + a.start.minute).compareTo(
+          b.start.hour * 60 + b.start.minute,
+        );
+      });
+    if (sessions.isNotEmpty) {
+      final session = sessions.first;
+      return {
+        ...record,
+        'task_date': DateFormat('yyyy-MM-dd').format(session.date),
+        'start_min': session.start.hour * 60 + session.start.minute,
+        'end_min': session.end.hour * 60 + session.end.minute,
+      };
+    }
+    if (record['schedule_sessions'] is List) return null;
+    return _withinRange(record['task_date'], dateRange) ? record : null;
+  }
+
+  List<Map<String, dynamic>> _attendanceRecords(AppState state) {
+    final merged = <String, Map<String, dynamic>>{};
+    for (final entry in [
+      for (final record in state.taskStaff) (record, 'direct'),
+      for (final record in state.taskPreachers) (record, 'sermon'),
+      for (final record in state.taskPreceptGivers) (record, 'precept'),
+    ]) {
+      final record = entry.$1;
+      final staffId = record['staff_id'];
+      if (staffId is! int) continue;
+      final historyId = record['history_id'];
+      final key = '$historyId:$staffId';
+      final attendance = merged.putIfAbsent(
+        key,
+        () => {
+          'history_id': historyId,
+          'staff_id': staffId,
+          'staff_name': record['staff_name'],
+          'direct': 0,
+          'sermon': 0,
+          'precept': 0,
+        },
+      );
+      if (entry.$2 == 'direct') {
+        if (record['direct'] == 1) attendance['direct'] = 1;
+      } else {
+        attendance[entry.$2] = 1;
+      }
+    }
+    return merged.values.toList();
+  }
+
+  List<_ChartPoint> _loadChartData(List<Map<String, dynamic>> histories) {
     final counts = <int, int>{};
     switch (period) {
       case StatPeriod.day:
-        final date = DateFormat('yyyy-MM-dd').format(anchor);
-        final data = await db.rawQuery(
-          'SELECT CAST(start_min / 60 AS INTEGER) AS bucket, COUNT(*) AS c '
-          'FROM task_history WHERE task_date = ? AND start_min IS NOT NULL '
-          'GROUP BY bucket',
-          [date],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final minute = record['start_min'];
+          if (minute is int) {
+            final hour = minute ~/ 60;
+            counts[hour] = (counts[hour] ?? 0) + 1;
+          }
         }
         return List.generate(
           24,
@@ -230,14 +449,13 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.month:
-        final data = await db.rawQuery(
-          'SELECT CAST(substr(task_date, 9, 2) AS INTEGER) AS bucket, '
-          'COUNT(*) AS c FROM task_history '
-          'WHERE task_date BETWEEN ? AND ? GROUP BY bucket',
-          [dateRange.$1, dateRange.$2],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final taskDate = DateTime.tryParse(
+            (record['task_date'] ?? '').toString(),
+          );
+          if (taskDate != null) {
+            counts[taskDate.day] = (counts[taskDate.day] ?? 0) + 1;
+          }
         }
         final days = DateTime(anchor.year, anchor.month + 1, 0).day;
         return List.generate(
@@ -248,14 +466,13 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.year:
-        final data = await db.rawQuery(
-          'SELECT CAST(substr(task_date, 6, 2) AS INTEGER) AS bucket, '
-          'COUNT(*) AS c FROM task_history '
-          'WHERE task_date BETWEEN ? AND ? GROUP BY bucket',
-          [dateRange.$1, dateRange.$2],
-        );
-        for (final row in data) {
-          counts[row['bucket'] as int] = row['c'] as int;
+        for (final record in histories) {
+          final taskDate = DateTime.tryParse(
+            (record['task_date'] ?? '').toString(),
+          );
+          if (taskDate != null) {
+            counts[taskDate.month] = (counts[taskDate.month] ?? 0) + 1;
+          }
         }
         return List.generate(
           12,
@@ -265,73 +482,79 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         );
       case StatPeriod.all:
-        final data = await db.rawQuery(
-          'SELECT substr(task_date, 1, 7) AS bucket, COUNT(*) AS c '
-          'FROM task_history WHERE task_date IS NOT NULL '
-          'GROUP BY bucket ORDER BY bucket',
-        );
-        if (data.isEmpty) return [];
-        final first = DateTime.parse('${data.first['bucket']}-01');
-        final last = DateTime.parse('${data.last['bucket']}-01');
-        for (final row in data) {
-          final date = DateTime.parse('${row['bucket']}-01');
-          counts[date.year * 12 + date.month] = row['c'] as int;
+        if (histories.isEmpty) return [];
+        final dates = histories
+            .map(
+              (record) =>
+                  DateTime.tryParse((record['task_date'] ?? '').toString()),
+            )
+            .whereType<DateTime>()
+            .toList()
+          ..sort();
+        if (dates.isEmpty) return [];
+        final first = DateTime(dates.first.year, dates.first.month);
+        final last = DateTime(dates.last.year, dates.last.month);
+        for (final date in dates) {
+          final key = date.year * 12 + date.month;
+          counts[key] = (counts[key] ?? 0) + 1;
         }
         final monthCount =
             (last.year - first.year) * 12 + last.month - first.month + 1;
-        return List.generate(
-          monthCount,
-          (index) {
-            final date = DateTime(first.year, first.month + index);
-            return _ChartPoint(
-              date,
-              counts[date.year * 12 + date.month] ?? 0,
-            );
-          },
-        );
+        return List.generate(monthCount, (index) {
+          final date = DateTime(first.year, first.month + index);
+          return _ChartPoint(date, counts[date.year * 12 + date.month] ?? 0);
+        });
     }
   }
 
   Future<void> _showDetail(Map<String, dynamic> row) async {
     final r = range;
-    final db = await Db.instance;
-    final d = await db.rawQuery(
-        'WITH participation AS ('
-        'SELECT history_id, staff_id, COALESCE(direct, 0) AS direct, '
-        '0 AS sermon, 0 AS precept '
-        'FROM task_staff '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 1 AS sermon, '
-        '0 AS precept FROM task_preachers '
-        'UNION ALL '
-        'SELECT history_id, staff_id, 0 AS direct, 0 AS sermon, '
-        '1 AS precept FROM task_precept_givers'
-        '), attendance AS ('
-        'SELECT history_id, staff_id, MAX(direct) AS direct, '
-        'MAX(sermon) AS sermon, MAX(precept) AS precept '
-        'FROM participation GROUP BY history_id, staff_id'
-        ') '
-        'SELECT h.title, h.place, h.task_date, h.start_min, h.end_min, '
-        'a.direct, a.sermon, a.precept '
-        'FROM attendance a '
-        'JOIN task_history h ON h.id = a.history_id '
-        'WHERE a.staff_id = ? AND h.task_date IS NOT NULL '
-        'AND (? IS NULL OR h.task_date BETWEEN ? AND ?) '
-        'AND CASE ? '
-        "WHEN 'all' THEN 1 "
-        "WHEN 'direct' THEN a.direct "
-        "WHEN 'indirect' THEN 1 - a.direct "
-        "WHEN 'sermon' THEN a.sermon "
-        "WHEN 'precepts' THEN a.precept "
-        'END = 1 '
-        'ORDER BY h.task_date DESC, h.start_min DESC',
-        [
-          row['id'],
-          r.$1,
-          r.$1,
-          r.$2,
-          participationFilter.name,
-        ]);
+    final histories = {
+      for (final record in context.read<AppState>().history)
+        record['id']: record,
+    };
+    final d = _attendanceRecords(context.read<AppState>()).where((record) {
+      if (record['staff_id'] != row['id']) return false;
+      final history = histories[record['history_id']];
+      if (history == null || _historyForRange(history, r) == null) {
+        return false;
+      }
+      if (_hiddenFestivalTitles.contains(
+        history['title']?.toString().trim(),
+      )) {
+        return false;
+      }
+      return switch (participationFilter) {
+        StatParticipation.all => true,
+        StatParticipation.direct => record['direct'] == 1,
+        StatParticipation.indirect => record['direct'] == 0,
+        StatParticipation.sermon => record['sermon'] == 1,
+        StatParticipation.precepts => record['precept'] == 1,
+      };
+    }).map((record) {
+      final history = _historyForRange(
+        histories[record['history_id']]!,
+        r,
+      )!;
+      return {
+        'title': history['title'],
+        'place': history['place'],
+        'task_date': history['task_date'],
+        'start_min': history['start_min'],
+        'end_min': history['end_min'],
+        'schedule_sessions': history['schedule_sessions'],
+        'direct': record['direct'],
+        'sermon': record['sermon'],
+        'precept': record['precept'],
+      };
+    }).toList()
+      ..sort((a, b) {
+        final dateComparison = (b['task_date'] ?? '').toString().compareTo(
+              (a['task_date'] ?? '').toString(),
+            );
+        if (dateComparison != 0) return dateComparison;
+        return -_compareOptionalMinutes(a['start_min'], b['start_min']);
+      });
     if (!mounted) return;
     String time(Map<String, dynamic> x) {
       final a = x['start_min'], b = x['end_min'];
@@ -348,8 +571,10 @@ class _StatsScreenState extends State<StatsScreen> {
         builder: (_, ctrl) => Column(
           children: [
             ListTile(
-              title: Text('${formatStaffName(row)} — ${kh(d.length)} ដង',
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
+              title: Text(
+                '${formatStaffName(row)} — ${kh(d.length)} ដង',
+                style: const TextStyle(fontWeight: FontWeight.bold),
+              ),
               subtitle: Text(label),
             ),
             const Divider(height: 1),
@@ -366,13 +591,22 @@ class _StatsScreenState extends State<StatsScreen> {
                           if (d[i]['sermon'] == 1) 'ទេសនា',
                           if (d[i]['precept'] == 1) 'ប្រទានសីល',
                         ];
+                        final sessions = templateSessionsFromRecord(d[i]);
+                        final scheduleText = sessions.isEmpty
+                            ? 'ថ្ងៃ${khDate(DateTime.parse(d[i]['task_date'] as String))}${time(d[i])}'
+                            : sessions
+                                .map(
+                                  (session) =>
+                                      'ថ្ងៃ${khDate(session.date)} • ${khTime(session.start)}',
+                                )
+                                .join('\n');
                         return ListTile(
                           dense: true,
                           title: Text(
-                              '${d[i]['title']}${place.isEmpty ? '' : ' • នៅ $place'}'
-                              '${labels.isEmpty ? '' : ' (${labels.join(' • ')})'}'),
-                          subtitle: Text(
-                              'ថ្ងៃ${khDate(DateTime.parse(d[i]['task_date'] as String))}${time(d[i])}'),
+                            '${d[i]['title']}${place.isEmpty ? '' : ' • នៅ $place'}'
+                            '${labels.isEmpty ? '' : ' (${labels.join(' • ')})'}',
+                          ),
+                          subtitle: Text(scheduleText),
                         );
                       },
                     ),
@@ -381,6 +615,12 @@ class _StatsScreenState extends State<StatsScreen> {
         ),
       ),
     );
+  }
+
+  int _compareOptionalMinutes(Object? left, Object? right) {
+    if (left is! int) return right is! int ? 0 : 1;
+    if (right is! int) return -1;
+    return left.compareTo(right);
   }
 
   @override
@@ -392,14 +632,18 @@ class _StatsScreenState extends State<StatsScreen> {
       ...roles.where((role) => !isSanghaRole(role)),
     ];
     var list = rows
-        .where((x) =>
-            roleFilter == null ||
-            roleFilter == _vassaFilter ||
-            (roleFilter == _sanghaFilter
-                ? isSanghaRole(x['role'])
-                : matchesRoleFilter(x['role'], roleFilter)))
-        .where((x) =>
-            participationFilter == StatParticipation.all || _countFor(x) > 0)
+        .where(
+          (x) =>
+              roleFilter == null ||
+              roleFilter == _vassaFilter ||
+              (roleFilter == _sanghaFilter
+                  ? isSanghaRole(x['role'])
+                  : matchesRoleFilter(x['role'], roleFilter)),
+        )
+        .where(
+          (x) =>
+              participationFilter == StatParticipation.all || _countFor(x) > 0,
+        )
         .toList();
     if (roleFilter == _vassaFilter) {
       list.sort(compareStaffByVassa);
@@ -424,273 +668,547 @@ class _StatsScreenState extends State<StatsScreen> {
       }
     }
     final total = list.fold<int>(0, (s, x) => s + _countFor(x));
-    final maxC =
-        list.fold<int>(0, (s, x) => _countFor(x) > s ? _countFor(x) : s);
+    final maxC = list.fold<int>(
+      0,
+      (s, x) => _countFor(x) > s ? _countFor(x) : s,
+    );
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('ស្ថិតិការទៅបុណ្យ'),
-        actions: [
-          PopupMenuButton<String>(
-            tooltip: 'ត្រងតាមតួនាទី',
-            icon: const Icon(Icons.filter_list),
-            onSelected: (value) => setState(
-              () => roleFilter = value.isEmpty ? null : value,
-            ),
-            itemBuilder: (context) => [
-              PopupMenuItem(
-                value: '',
-                child: _roleFilterMenuItem(
-                  label: 'ទាំងអស់',
-                  count: _roleFilterCount(null),
-                  selected: roleFilter == null,
-                ),
-              ),
-              for (final role in filterRoles)
-                PopupMenuItem(
-                  value: role,
-                  child: _roleFilterMenuItem(
-                    label: _roleFilterName(role),
-                    count: _roleFilterCount(role),
-                    selected: roleFilter == role,
+      appBar: loading && !hasLoaded
+          ? null
+          : AppBar(
+              title: const Text('ស្ថិតិការទៅបុណ្យ'),
+              actions: [
+                PopupMenuButton<String>(
+                  position: PopupMenuPosition.under,
+                  offset: const Offset(-12, 8),
+                  menuPadding: const EdgeInsets.symmetric(
+                    vertical: 0,
+                    horizontal: 0,
                   ),
-                ),
-              const PopupMenuDivider(),
-              PopupMenuItem(
-                value: _vassaFilter,
-                child: _roleFilterMenuItem(
-                  label: 'វស្សា',
-                  count: _roleFilterCount(_vassaFilter),
-                  selected: roleFilter == _vassaFilter,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: SegmentedButton<StatPeriod>(
-                segments: const [
-                  ButtonSegment(
-                      value: StatPeriod.day, label: Text('ប្រចាំថ្ងៃ')),
-                  ButtonSegment(
-                      value: StatPeriod.month, label: Text('ប្រចាំខែ')),
-                  ButtonSegment(
-                      value: StatPeriod.year, label: Text('ប្រចាំឆ្នាំ')),
-                  ButtonSegment(value: StatPeriod.all, label: Text('ទាំងអស់')),
-                ],
-                selected: {period},
-                onSelectionChanged: (v) {
-                  period = v.first;
-                  _load();
-                },
-              ),
-            ),
-            if (period == StatPeriod.all)
-              SizedBox(
-                height: 48,
-                child: Center(
-                  child: Text(label, style: const TextStyle(fontSize: 16)),
-                ),
-              )
-            else
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  IconButton(
-                      icon: const Icon(Icons.chevron_left),
-                      onPressed: () => _shift(-1)),
-                  TextButton(
-                    onPressed: () async {
-                      final d = await showDatePicker(
-                          context: context,
-                          initialDate: anchor,
-                          firstDate: DateTime(2024),
-                          lastDate: DateTime(2100));
-                      if (d != null) {
-                        anchor = d;
-                        _load();
-                      }
-                    },
-                    child: Text(label, style: const TextStyle(fontSize: 16)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
                   ),
-                  IconButton(
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: () => _shift(1)),
-                ],
-              ),
-            Card(
-              margin: const EdgeInsets.symmetric(horizontal: 12),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceAround,
-                  children: [
-                    Column(children: [
-                      Text(kh(taskCount),
-                          style: const TextStyle(
-                              fontSize: 22, fontWeight: FontWeight.bold)),
-                      const Text('ចំនួនបុណ្យ (សរុប)'),
-                    ]),
-                    Column(children: [
-                      Text(kh(total),
-                          style: const TextStyle(
-                              fontSize: 22, fontWeight: FontWeight.bold)),
-                      const Text('ចំនួនអ្នកទៅបុណ្យ (សរុប)'),
-                    ]),
+                  clipBehavior: Clip.antiAlias,
+                  tooltip: 'ត្រងតាមតួនាទី',
+                  icon: const Icon(Icons.filter_list),
+                  onSelected: (value) =>
+                      setState(() => roleFilter = value.isEmpty ? null : value),
+                  itemBuilder: (context) => [
+                    PopupMenuItem(
+                      height: 44,
+                      value: '',
+                      child: _roleFilterMenuItem(
+                        label: 'ទាំងអស់',
+                        count: _roleFilterCount(null),
+                        selected: roleFilter == null,
+                      ),
+                    ),
+                    for (final role in filterRoles)
+                      PopupMenuItem(
+                        height: 44,
+                        padding: const EdgeInsets.only(left: 12, right: 12),
+                        value: role,
+                        child: _roleFilterMenuItem(
+                          label: _roleFilterName(role),
+                          count: _roleFilterCount(role),
+                          selected: roleFilter == role,
+                        ),
+                      ),
+                    const PopupMenuDivider(
+                      height: 8,
+                      indent: 12,
+                      endIndent: 12,
+                    ),
+                    PopupMenuItem(
+                      height: 44,
+                      padding: const EdgeInsets.only(left: 12, right: 12),
+                      value: _vassaFilter,
+                      child: _roleFilterMenuItem(
+                        label: 'វស្សា',
+                        count: _roleFilterCount(_vassaFilter),
+                        selected: roleFilter == _vassaFilter,
+                      ),
+                    ),
                   ],
                 ),
-              ),
-            ),
-            Card(
-              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: SizedBox(
-                  height: 240,
-                  child: SfCartesianChart(
-                    title: ChartTitle(text: 'និន្នាការចំនួនបុណ្យ'),
-                    tooltipBehavior: TooltipBehavior(enable: true),
-                    primaryXAxis: DateTimeAxis(
-                      dateFormat: DateFormat(switch (period) {
-                        StatPeriod.day => 'HH:mm',
-                        StatPeriod.month => 'd/M',
-                        StatPeriod.year => 'MMM',
-                        StatPeriod.all => 'MM/yy',
-                      }),
-                      intervalType: switch (period) {
-                        StatPeriod.day => DateTimeIntervalType.hours,
-                        StatPeriod.month => DateTimeIntervalType.days,
-                        StatPeriod.year ||
-                        StatPeriod.all =>
-                          DateTimeIntervalType.months,
-                      },
-                      interval: switch (period) {
-                        StatPeriod.day => 3,
-                        StatPeriod.month => 5,
-                        StatPeriod.year => 2,
-                        StatPeriod.all => null,
-                      },
+                IconTheme(
+                  data: const IconThemeData(size: 20),
+                  child: PopupMenuButton<String>(
+                    tooltip: 'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
+                    icon: const Icon(Icons.more_vert),
+                    iconSize: 24,
+                    position: PopupMenuPosition.under,
+                    offset: const Offset(-12, 8),
+                    menuPadding: const EdgeInsets.symmetric(vertical: 0),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10),
                     ),
-                    primaryYAxis: NumericAxis(minimum: 0),
-                    series: <SplineAreaSeries<_ChartPoint, DateTime>>[
-                      SplineAreaSeries<_ChartPoint, DateTime>(
-                        dataSource: chartData,
-                        xValueMapper: (point, _) => point.date,
-                        yValueMapper: (point, _) => point.count,
-                        name: 'ចំនួនបុណ្យ',
-                        color: Theme.of(context)
-                            .colorScheme
-                            .primary
-                            .withValues(alpha: 0.25),
-                        borderColor: Theme.of(context).colorScheme.primary,
-                        borderWidth: 2,
-                        markerSettings: const MarkerSettings(isVisible: true),
-                      ),
-                    ],
+                    clipBehavior: Clip.antiAlias,
+                    onSelected: _toggleFestivalVisibility,
+                    itemBuilder: (context) {
+                      final history = context.read<AppState>().history;
+                      final titles = _festivalTitles(history);
+                      final dateRange = range;
+                      final countsByTitle = <String, int>{};
+                      for (final record in history) {
+                        if (_historyForRange(record, dateRange) == null) {
+                          continue;
+                        }
+                        final title = (record['title'] ?? '').toString().trim();
+                        if (title.isNotEmpty) {
+                          countsByTitle[title] =
+                              (countsByTitle[title] ?? 0) + 1;
+                        }
+                      }
+                      return <PopupMenuEntry<String>>[
+                        PopupMenuItem<String>(
+                          height: 44,
+                          padding: const EdgeInsets.only(left: 12),
+                          enabled: false,
+                          child: Text(
+                            'បង្ហាញ/លាក់តាមឈ្មោះបុណ្យ',
+                            style: TextStyle(
+                              color: Theme.of(
+                                context,
+                              ).colorScheme.onPrimaryContainer,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        const PopupMenuDivider(
+                          height: 8,
+                          indent: 12,
+                          endIndent: 12,
+                        ),
+                        if (titles.isEmpty)
+                          const PopupMenuItem<String>(
+                            height: 44,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            enabled: false,
+                            child: Text('មិនទាន់មានឈ្មោះបុណ្យក្នុងប្រវត្តិ'),
+                          )
+                        else
+                          for (final title in titles)
+                            PopupMenuItem<String>(
+                              value: title,
+                              height: 50,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 2,
+                              ),
+                              child: Semantics(
+                                checked: !_hiddenFestivalTitles.contains(title),
+                                child: Row(
+                                  children: [
+                                    if (!_hiddenFestivalTitles.contains(title))
+                                      Icon(
+                                        Icons.check_circle,
+                                        size: 20,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.primary,
+                                      )
+                                    else
+                                      Icon(
+                                        Icons.circle_outlined,
+                                        size: 20,
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.primary,
+                                      ),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: Text(title)),
+                                    Text(
+                                      '(${kh(countsByTitle[title] ?? 0)})',
+                                      style: TextStyle(
+                                        color: Theme.of(
+                                          context,
+                                        ).colorScheme.primary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                      ];
+                    },
                   ),
                 ),
-              ),
+              ],
             ),
-            SizedBox(
-              height: 48,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                children: [
-                  for (final e in {
-                    StatSort.most: 'ច្រើនជាងគេ',
-                    StatSort.least: 'តិចជាងគេ',
-                    StatSort.name: 'តាមតួនាទី',
-                  }.entries)
-                    Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: ChoiceChip(
-                          label: Text(e.value),
-                          selected: sort == e.key,
-                          onSelected: (_) => setState(() => sort = e.key)),
-                    ),
-                ],
-              ),
-            ),
-            SizedBox(
-              height: 48,
-              child: ListView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                children: [
-                  for (final entry in <(StatParticipation, String)>[
-                    (StatParticipation.all, 'ទាំងអស់'),
-                    (StatParticipation.direct, 'ផ្ទាល់'),
-                    (StatParticipation.indirect, 'មិនផ្ទាល់'),
-                    (StatParticipation.sermon, 'ទេសនា'),
-                    (StatParticipation.precepts, 'ប្រទានសីល'),
-                  ])
-                    Padding(
-                      padding: const EdgeInsets.all(4),
-                      child: ChoiceChip(
-                        label: Text(entry.$2),
-                        selected: participationFilter == entry.$1,
-                        onSelected: (_) =>
-                            setState(() => participationFilter = entry.$1),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            if (loading)
-              const Center(child: CircularProgressIndicator())
-            else if (list.isEmpty)
-              const Center(child: Text('គ្មានទិន្នន័យ'))
-            else
-              ListView.builder(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                itemCount: list.length,
-                itemBuilder: (_, i) {
-                  final x = list[i];
-                  final c = _countFor(x);
-                  final isTop = roleFilter != _vassaFilter &&
-                      sort == StatSort.most &&
-                      i == 0 &&
-                      c > 0;
-                  return ListTile(
-                    leading: CircleAvatar(
-                      backgroundColor: staffAvatarColor(x['id'] as int),
-                      foregroundColor: Colors.white,
-                      child: isTop
-                          ? Icon(
-                              Icons.emoji_events,
-                              color: Colors.white,
-                            )
-                          : Text(
-                              kh(i + 1),
-                              style: const TextStyle(fontSize: 14),
+      body: loading && !hasLoaded
+          ? const Center(child: CircularProgressIndicator())
+          : Stack(
+              children: [
+                Column(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          children: [
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: SegmentedButton<StatPeriod>(
+                                  style: SegmentedButton.styleFrom(
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(10),
+                                    ),
+                                    side: BorderSide(
+                                      color: Theme.of(
+                                        context,
+                                      ).colorScheme.outlineVariant,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                  ),
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: StatPeriod.day,
+                                      label: Text(
+                                        'ប្រចាំថ្ងៃ',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                      icon: Icon(
+                                        Icons.calendar_view_day_outlined,
+                                      ),
+                                    ),
+                                    ButtonSegment(
+                                      value: StatPeriod.month,
+                                      label: Text(
+                                        'ប្រចាំខែ',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                      icon: Icon(Icons.calendar_month_outlined),
+                                    ),
+                                    ButtonSegment(
+                                      value: StatPeriod.year,
+                                      label: Text(
+                                        'ប្រចាំឆ្នាំ',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                      icon: Icon(Icons.event_outlined),
+                                    ),
+                                    ButtonSegment(
+                                      value: StatPeriod.all,
+                                      label: Text(
+                                        'ទាំងអស់',
+                                        maxLines: 1,
+                                        softWrap: false,
+                                      ),
+                                      icon: Icon(Icons.all_inclusive),
+                                    ),
+                                  ],
+                                  selected: {period},
+                                  onSelectionChanged: (v) {
+                                    period = v.first;
+                                    _load();
+                                  },
+                                ),
+                              ),
                             ),
-                    ),
-                    title: Text(formatStaffName(x),
-                        style: const TextStyle(
-                            color: Colors.black87, fontSize: 14)),
-                    subtitle: Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: LinearProgressIndicator(
-                        value: maxC == 0 ? 0 : c / maxC,
-                        borderRadius: BorderRadius.circular(4),
+                            if (period == StatPeriod.all)
+                              SizedBox(
+                                height: 48,
+                                child: Center(
+                                  child: Text(
+                                    label,
+                                    style: const TextStyle(fontSize: 16),
+                                  ),
+                                ),
+                              )
+                            else
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  IconButton(
+                                    icon: const Icon(Icons.chevron_left),
+                                    onPressed: () => _shift(-1),
+                                  ),
+                                  TextButton(
+                                    onPressed: () async {
+                                      final d = await showDatePicker(
+                                        context: context,
+                                        initialDate: anchor,
+                                        firstDate: DateTime(2024),
+                                        lastDate: DateTime(2100),
+                                      );
+                                      if (d != null) {
+                                        anchor = d;
+                                        _load();
+                                      }
+                                    },
+                                    child: Text(
+                                      label,
+                                      style: const TextStyle(fontSize: 16),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(Icons.chevron_right),
+                                    onPressed: () => _shift(1),
+                                  ),
+                                ],
+                              ),
+                            Card(
+                              margin: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceAround,
+                                  children: [
+                                    Column(
+                                      children: [
+                                        Text(
+                                          kh(taskCount),
+                                          style: const TextStyle(
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        const Text('ចំនួនបុណ្យ (សរុប)'),
+                                      ],
+                                    ),
+                                    Column(
+                                      children: [
+                                        Text(
+                                          kh(total),
+                                          style: const TextStyle(
+                                            fontSize: 22,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                        const Text('ចំនួនអ្នកទៅបុណ្យ (សរុប)'),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            Card(
+                              margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                              child: Padding(
+                                padding: const EdgeInsets.all(12),
+                                child: SizedBox(
+                                  height: 240,
+                                  child: SfCartesianChart(
+                                    title: ChartTitle(
+                                      text: 'និន្នាការចំនួនបុណ្យ',
+                                    ),
+                                    tooltipBehavior: TooltipBehavior(
+                                      enable: true,
+                                    ),
+                                    primaryXAxis: DateTimeAxis(
+                                      dateFormat: DateFormat(switch (period) {
+                                        StatPeriod.day => 'HH:mm',
+                                        StatPeriod.month => 'd/M',
+                                        StatPeriod.year => 'MMM',
+                                        StatPeriod.all => 'MM/yy',
+                                      }),
+                                      intervalType: switch (period) {
+                                        StatPeriod.day =>
+                                          DateTimeIntervalType.hours,
+                                        StatPeriod.month =>
+                                          DateTimeIntervalType.days,
+                                        StatPeriod.year ||
+                                        StatPeriod.all =>
+                                          DateTimeIntervalType.months,
+                                      },
+                                      interval: switch (period) {
+                                        StatPeriod.day => 3,
+                                        StatPeriod.month => 5,
+                                        StatPeriod.year => 2,
+                                        StatPeriod.all => null,
+                                      },
+                                    ),
+                                    primaryYAxis: NumericAxis(minimum: 0),
+                                    series: <SplineAreaSeries<_ChartPoint,
+                                        DateTime>>[
+                                      SplineAreaSeries<_ChartPoint, DateTime>(
+                                        dataSource: chartData,
+                                        xValueMapper: (point, _) => point.date,
+                                        yValueMapper: (point, _) => point.count,
+                                        name: 'ចំនួនបុណ្យ',
+                                        color: Theme.of(context)
+                                            .colorScheme
+                                            .primary
+                                            .withValues(alpha: 0.25),
+                                        borderColor: Theme.of(
+                                          context,
+                                        ).colorScheme.primary,
+                                        borderWidth: 2,
+                                        markerSettings: const MarkerSettings(
+                                          isVisible: true,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            SizedBox(
+                              height: 48,
+                              child: ListView(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                children: [
+                                  for (final e in {
+                                    StatSort.most: 'ច្រើនជាងគេ',
+                                    StatSort.least: 'តិចជាងគេ',
+                                    StatSort.name: 'តាមតួនាទី',
+                                  }.entries)
+                                    Padding(
+                                      padding: const EdgeInsets.all(4),
+                                      child: ChoiceChip(
+                                        label: Text(e.value),
+                                        selected: sort == e.key,
+                                        onSelected: (_) =>
+                                            setState(() => sort = e.key),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            SizedBox(
+                              height: 48,
+                              child: ListView(
+                                scrollDirection: Axis.horizontal,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                ),
+                                children: [
+                                  for (final entry
+                                      in <(StatParticipation, String)>[
+                                    (StatParticipation.all, 'ទាំងអស់'),
+                                    (StatParticipation.direct, 'ផ្ទាល់'),
+                                    (
+                                      StatParticipation.indirect,
+                                      'មិនផ្ទាល់',
+                                    ),
+                                    (StatParticipation.sermon, 'ទេសនា'),
+                                    (
+                                      StatParticipation.precepts,
+                                      'ប្រទានសីល',
+                                    ),
+                                  ])
+                                    Padding(
+                                      padding: const EdgeInsets.all(4),
+                                      child: ChoiceChip(
+                                        label: Text(entry.$2),
+                                        selected:
+                                            participationFilter == entry.$1,
+                                        onSelected: (_) => setState(
+                                          () => participationFilter = entry.$1,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (loading && !hasLoaded)
+                              const Padding(
+                                padding: EdgeInsets.all(24),
+                                child: CircularProgressIndicator(),
+                              )
+                            else if (_loadError != null)
+                              Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  'មិនអាចផ្ទុកស្ថិតិបានទេ៖ $_loadError',
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.error,
+                                  ),
+                                ),
+                              )
+                            else if (list.isEmpty)
+                              const Center(child: Text('គ្មានទិន្នន័យ'))
+                            else
+                              ListView.builder(
+                                shrinkWrap: true,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: list.length,
+                                itemBuilder: (_, i) {
+                                  final x = list[i];
+                                  final c = _countFor(x);
+                                  final isTop = roleFilter != _vassaFilter &&
+                                      sort == StatSort.most &&
+                                      i == 0 &&
+                                      c > 0;
+                                  return ListTile(
+                                    leading: CircleAvatar(
+                                      backgroundColor: staffAvatarColor(
+                                        x['id'] as int,
+                                      ),
+                                      foregroundColor: Colors.white,
+                                      child: isTop
+                                          ? Icon(
+                                              Icons.emoji_events,
+                                              color: Colors.white,
+                                            )
+                                          : Text(
+                                              kh(i + 1),
+                                              style: const TextStyle(
+                                                fontSize: 14,
+                                              ),
+                                            ),
+                                    ),
+                                    title: Text(
+                                      formatStaffName(x),
+                                      style: const TextStyle(
+                                        color: Colors.black87,
+                                        fontSize: 14,
+                                      ),
+                                    ),
+                                    subtitle: Padding(
+                                      padding: const EdgeInsets.only(top: 4),
+                                      child: LinearProgressIndicator(
+                                        value: maxC == 0 ? 0 : c / maxC,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                    trailing: Text(
+                                      '${kh(c)} ដង',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                    onTap: () => _showDetail(x),
+                                  );
+                                },
+                              ),
+                          ],
+                        ),
                       ),
                     ),
-                    trailing: Text('${kh(c)} ដង',
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    onTap: () => _showDetail(x),
-                  );
-                },
-              ),
-          ],
-        ),
-      ),
+                  ],
+                ),
+                if (loading)
+                  const Positioned(
+                    left: 12,
+                    right: 12,
+                    child: SizedBox(
+                      height: 4,
+                      child: LinearProgressIndicator(
+                        borderRadius: BorderRadius.all(Radius.circular(4)),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
     );
   }
 }

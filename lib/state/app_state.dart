@@ -2,15 +2,25 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/khmer.dart';
 import '../core/khmer_lunar.dart';
 import '../core/preaching.dart';
 import '../core/roles.dart';
 import '../core/statuses.dart';
+import '../core/template_schedule.dart';
 import '../data/db.dart';
+import '../data/local_preferences.dart';
 import '../services/notification_service.dart';
+
+enum AppLanguage {
+  khmer('km', 'ខ្មែរ'),
+  english('en', 'English');
+
+  const AppLanguage(this.code, this.label);
+  final String code;
+  final String label;
+}
 
 class AppState extends ChangeNotifier {
   static const themeSeeds = <Color>[
@@ -20,17 +30,25 @@ class AppState extends ChangeNotifier {
     Colors.deepOrange,
   ];
   static const _themeSeedKey = 'appThemeSeedIndex';
+  static const _languageKey = 'appLanguage';
 
-  SharedPreferencesAsync get _preferences => SharedPreferencesAsync();
+  LocalPreferences get _preferences => LocalPreferences.instance;
   int _themeSeedIndex = 0;
+  AppLanguage _language = AppLanguage.khmer;
+  bool _hasLoaded = false;
 
   Color get themeSeed => themeSeeds[_themeSeedIndex];
+  AppLanguage get language => _language;
+  bool hasLoadedInitialSnapshot(String table) => _hasLoaded;
 
   List<Map<String, dynamic>> staff = [],
       leaders = [],
       templates = [],
       places = [],
-      history = [];
+      history = [],
+      taskStaff = [],
+      taskPreachers = [],
+      taskPreceptGivers = [];
 
   // current task draft
   Map<String, dynamic>? template;
@@ -46,11 +64,16 @@ class AppState extends ChangeNotifier {
   String? preceptsType;
   DateTime date = DateTime.now();
   TimeOfDay? start, end;
+  List<TemplateSession> scheduledSessions = [];
   int? leaderId;
   String? place;
   String? reminderPresetId;
 
   Future<void> load() async {
+    final savedLanguage = await _preferences.getString(_languageKey);
+    for (final language in AppLanguage.values) {
+      if (language.code == savedLanguage) _language = language;
+    }
     final savedThemeIndex = await _preferences.getInt(_themeSeedKey);
     if (savedThemeIndex != null &&
         savedThemeIndex >= 0 &&
@@ -62,8 +85,17 @@ class AppState extends ChangeNotifier {
     leaders = await Db.all('leaders');
     templates = await Db.all('templates');
     places = await Db.all('places');
-    history = await Db.all('task_history',
-        orderBy: 'task_date DESC, start_min DESC, id DESC');
+    history = await Db.all(
+      'task_history',
+      orderBy: 'task_date DESC, start_min DESC, id DESC',
+    );
+    taskStaff = await Db.all('task_staff', orderBy: 'history_id');
+    taskPreachers = await Db.all('task_preachers', orderBy: 'history_id');
+    taskPreceptGivers = await Db.all(
+      'task_precept_givers',
+      orderBy: 'history_id',
+    );
+    _hasLoaded = true;
     notifyListeners();
   }
 
@@ -71,8 +103,15 @@ class AppState extends ChangeNotifier {
     if (index < 0 || index >= themeSeeds.length) {
       throw RangeError.index(index, themeSeeds, 'index');
     }
+
     await _preferences.setInt(_themeSeedKey, index);
     _themeSeedIndex = index;
+    notifyListeners();
+  }
+
+  Future<void> setLanguage(AppLanguage language) async {
+    await _preferences.setString(_languageKey, language.code);
+    _language = language;
     notifyListeners();
   }
 
@@ -81,8 +120,11 @@ class AppState extends ChangeNotifier {
   /// ផ្ទុកទិន្នន័យការចាត់តាំងចាស់ ចូលក្នុង Form ដើម្បីកែប្រែ
   Future<void> startEdit(Map<String, dynamic> h) async {
     final db = await Db.instance;
-    final rows = await db
-        .query('task_staff', where: 'history_id = ?', whereArgs: [h['id']]);
+    final rows = await db.query(
+      'task_staff',
+      where: 'history_id = ?',
+      whereArgs: [h['id']],
+    );
     final preacherRows = await db.query(
       'task_preachers',
       where: 'history_id = ?',
@@ -99,28 +141,41 @@ class AppState extends ChangeNotifier {
     note = (h['note'] ?? '').toString();
     selected
       ..clear()
-      ..addAll(rows.map((r) => r['staff_id']).whereType<int>().where((id) =>
-          staff.any((x) => x['id'] == id && canAttendWithMonks(x['status']))));
+      ..addAll(
+        rows.map((r) => r['staff_id']).whereType<int>().where(
+              (id) => staff.any(
+                (x) => x['id'] == id && canAttendWithMonks(x['status']),
+              ),
+            ),
+      );
     directInvites
       ..clear()
-      ..addAll(rows
-          .where((r) => r['direct'] == 1)
-          .map((r) => r['staff_id'])
-          .whereType<int>()
-          .where(selected.contains));
+      ..addAll(
+        rows
+            .where((r) => r['direct'] == 1)
+            .map((r) => r['staff_id'])
+            .whereType<int>()
+            .where(selected.contains),
+      );
     directInviteEnabled = directInvites.isNotEmpty;
     preacherIds
       ..clear()
-      ..addAll(preacherRows.map((r) => r['staff_id']).whereType<int>().where(
-          (id) => staff
-              .any((x) => x['id'] == id && canAttendWithMonks(x['status']))));
+      ..addAll(
+        preacherRows.map((r) => r['staff_id']).whereType<int>().where(
+              (id) => staff.any(
+                (x) => x['id'] == id && canAttendWithMonks(x['status']),
+              ),
+            ),
+      );
     preceptGiverIds
       ..clear()
-      ..addAll(preceptGiverRows
-          .map((r) => r['staff_id'])
-          .whereType<int>()
-          .where((id) => staff
-              .any((x) => x['id'] == id && canAttendWithMonks(x['status']))));
+      ..addAll(
+        preceptGiverRows.map((r) => r['staff_id']).whereType<int>().where(
+              (id) => staff.any(
+                (x) => x['id'] == id && canAttendWithMonks(x['status']),
+              ),
+            ),
+      );
     preachDharma = h['preach_dharma'] == 1;
     final savedPreceptsType = (h['precepts_type'] ?? '').toString();
     preceptsType =
@@ -132,6 +187,8 @@ class AppState extends ChangeNotifier {
         m == null ? null : TimeOfDay(hour: (m as int) ~/ 60, minute: m % 60);
     start = t(h['start_min']);
     end = t(h['end_min']);
+    final savedSessions = templateSessionsFromRecord(h);
+    scheduledSessions = savedSessions.length > 1 ? savedSessions : [];
     leaderId = null;
     final ln = (h['leader'] ?? '').toString();
     final storedLeaderId = h['leader_id'];
@@ -165,10 +222,19 @@ class AppState extends ChangeNotifier {
         DateTime.tryParse((t?['task_date'] ?? '').toString()) ?? DateTime.now();
     start = parseTime(t?['start_time']);
     end = parseTime(t?['end_time']);
+    final savedSessions = templateSessionsFromRecord(t ?? const {});
+    scheduledSessions = savedSessions.length > 1 ? savedSessions : [];
+    if (scheduledSessions.isNotEmpty) {
+      date = scheduledSessions.first.date;
+      start = scheduledSessions.first.start;
+      end = scheduledSessions.first.end;
+    }
     final templateLeaderId = t?['leader_id'];
-    leaderId = leaders.any((leader) =>
-            leader['id'] == templateLeaderId &&
-            canAttendAsLeader(leader['status']))
+    leaderId = leaders.any(
+      (leader) =>
+          leader['id'] == templateLeaderId &&
+          canAttendAsLeader(leader['status']),
+    )
         ? templateLeaderId as int?
         : null;
     place = t?['place'];
@@ -181,15 +247,16 @@ class AppState extends ChangeNotifier {
   Future<void> saveAsTemplate(String name) async {
     _sanitizeAssignments();
     final roleSet = staff
-        .where((x) =>
-            selected.contains(x['id']) && canAttendWithMonks(x['status']))
+        .where(
+          (x) => selected.contains(x['id']) && canAttendWithMonks(x['status']),
+        )
         .map((x) => (x['role'] ?? '').toString())
         .where((r) => r.isNotEmpty)
         .toSet();
     final role = roleSet.length == 1
         ? roleSet.first
         : (template?['role'] ?? '').toString();
-    await Db.insert('templates', {
+    await Db.saveTemplate({
       'title': name,
       'role': role,
       'start_time': fmtTime(start),
@@ -201,7 +268,7 @@ class AppState extends ChangeNotifier {
       'archived': 0,
       'task_date': DateFormat('yyyy-MM-dd').format(date),
       'reminder_preset_id': reminderPresetId,
-    });
+    }, draftSessions);
     await load();
   }
 
@@ -220,7 +287,8 @@ class AppState extends ChangeNotifier {
 
   List<Map<String, dynamic>> get _eligibleSelectedStaff => staff
       .where(
-          (s) => selected.contains(s['id']) && canAttendWithMonks(s['status']))
+        (s) => selected.contains(s['id']) && canAttendWithMonks(s['status']),
+      )
       .toList();
 
   List<String> get selectedNames =>
@@ -229,17 +297,22 @@ class AppState extends ChangeNotifier {
   List<Map<String, dynamic>> get selectedPreachers => !preachDharma
       ? []
       : staff
-          .where((s) =>
-              preacherIds.contains(s['id']) && canAttendWithMonks(s['status']))
+          .where(
+            (s) =>
+                preacherIds.contains(s['id']) &&
+                canAttendWithMonks(s['status']),
+          )
           .toList();
 
   List<Map<String, dynamic>> get selectedPreceptGivers => preceptsType == null
       ? []
       : staff
-          .where((s) =>
-              preceptGiverIds.contains(s['id']) &&
-              selected.contains(s['id']) &&
-              canAttendWithMonks(s['status']))
+          .where(
+            (s) =>
+                preceptGiverIds.contains(s['id']) &&
+                selected.contains(s['id']) &&
+                canAttendWithMonks(s['status']),
+          )
           .toList();
 
   List<Map<String, dynamic>> get _eligibleAttendees {
@@ -265,7 +338,8 @@ class AppState extends ChangeNotifier {
     directInvites.removeWhere((id) => !selected.contains(id));
     preacherIds.removeWhere((id) => !eligibleStaffIds.contains(id));
     preceptGiverIds.removeWhere(
-        (id) => !eligibleStaffIds.contains(id) || !selected.contains(id));
+      (id) => !eligibleStaffIds.contains(id) || !selected.contains(id),
+    );
     if (preceptsType != null && !preceptsTypes.contains(preceptsType)) {
       preceptsType = null;
     }
@@ -273,7 +347,8 @@ class AppState extends ChangeNotifier {
     if (preceptsType == null) preceptGiverIds.clear();
     if (leaderId != null &&
         !leaders.any(
-            (x) => x['id'] == leaderId && canAttendAsLeader(x['status']))) {
+          (x) => x['id'] == leaderId && canAttendAsLeader(x['status']),
+        )) {
       leaderId = null;
     }
   }
@@ -327,9 +402,11 @@ class AppState extends ChangeNotifier {
     for (var i = 0; i < names.length; i++) {
       final staff = selectedStaff[i];
       b
-        ..writeln('${kh(i + 1)}. '
-            '${formatStaffName(staff, includeRole: false)}'
-            '${directInvites.contains(staff['id']) ? ' (ផ្ទាល់)' : ''}')
+        ..writeln(
+          '${kh(i + 1)}. '
+          '${formatStaffName(staff, includeRole: false)}'
+          '${directInvites.contains(staff['id']) ? ' (ផ្ទាល់)' : ''}',
+        )
         ..writeln();
     }
 
@@ -361,7 +438,17 @@ class AppState extends ChangeNotifier {
           ..writeln();
       }
     }
-    if (start != null) {
+    if (scheduledSessions.isNotEmpty) {
+      b
+        ..writeln('⏰ កាលវិភាគ:')
+        ..writeln(
+          [
+            for (final session in scheduledSessions)
+              '${khDate(session.date)} · ${khTime(session.start)} - ${khTime(session.end)}',
+          ].join('\n'),
+        )
+        ..writeln();
+    } else if (start != null) {
       final t = khTime(start!);
       b
         ..writeln('⏰ ( ម៉ោង : $t )')
@@ -393,51 +480,85 @@ class AppState extends ChangeNotifier {
   int _min(TimeOfDay t) => t.hour * 60 + t.minute;
   String get _dateStr => DateFormat('yyyy-MM-dd').format(date);
 
+  List<TemplateSession> get draftSessions {
+    if (scheduledSessions.isNotEmpty) return List.of(scheduledSessions);
+    if (start == null || end == null) return [];
+    return [TemplateSession(date: date, start: start!, end: end!)];
+  }
+
+  void setScheduledSessions(List<TemplateSession> sessions) {
+    if (sessions.isEmpty) throw ArgumentError('Schedule must not be empty');
+    final ordered = [...sessions]..sort((a, b) {
+        final day = DateTime(
+          a.date.year,
+          a.date.month,
+          a.date.day,
+        ).compareTo(DateTime(b.date.year, b.date.month, b.date.day));
+        return day == 0 ? _min(a.start).compareTo(_min(b.start)) : day;
+      });
+    scheduledSessions = ordered.length > 1 ? ordered : [];
+    date = ordered.first.date;
+    start = ordered.first.start;
+    end = ordered.first.end;
+    notifyListeners();
+  }
+
+  bool _overlaps(TemplateSession a, TemplateSession b) =>
+      a.date.year == b.date.year &&
+      a.date.month == b.date.month &&
+      a.date.day == b.date.day &&
+      _min(a.start) < _min(b.end) &&
+      _min(b.start) < _min(a.end);
+
+  Future<List<Map<String, dynamic>>> _conflictingHistories() async {
+    final sessions = draftSessions;
+    if (sessions.isEmpty) return [];
+    final histories = await Db.all('task_history');
+    return histories.where((record) {
+      if (record['id'] == editingId) return false;
+      return templateSessionsFromRecord(
+        record,
+      ).any((existing) => sessions.any((draft) => _overlaps(existing, draft)));
+    }).toList();
+  }
+
   Future<void> refreshBusyStaffIds() async {
-    if (start == null || end == null) {
-      busyStaffIds = {};
-      notifyListeners();
-      return;
-    }
-    final db = await Db.instance;
-    final rows = await db.rawQuery(
-      'SELECT DISTINCT staff_id FROM ('
-      'SELECT ts.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_staff ts JOIN task_history h ON h.id = ts.history_id '
-      'UNION ALL '
-      'SELECT tp.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_preachers tp JOIN task_history h ON h.id = tp.history_id '
-      'UNION ALL '
-      'SELECT tg.staff_id, h.id AS history_id, h.task_date, h.start_min, h.end_min '
-      'FROM task_precept_givers tg JOIN task_history h ON h.id = tg.history_id'
-      ') WHERE task_date = ? AND history_id != ? AND staff_id IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [_dateStr, editingId ?? -1, _min(end!), _min(start!)],
-    );
-    busyStaffIds = rows.map((row) => row['staff_id']).whereType<int>().toSet();
+    final ids = (await _conflictingHistories()).map((row) => row['id']).toSet();
+    final rows = [
+      ...await Db.all('task_staff'),
+      ...await Db.all('task_preachers', orderBy: 'history_id'),
+      ...await Db.all('task_precept_givers', orderBy: 'history_id'),
+    ];
+    busyStaffIds = rows
+        .where((row) => ids.contains(row['history_id']))
+        .map((row) => row['staff_id'])
+        .whereType<int>()
+        .toSet();
     notifyListeners();
   }
 
   Future<List<Map<String, dynamic>>> findLeaderConflicts() async {
-    if (leaderId == null || start == null || end == null) return [];
+    if (leaderId == null) return [];
     final name = leaderName;
     if (name == null) return [];
-    final db = await Db.instance;
-    return db.rawQuery(
-      'SELECT title, start_min, end_min FROM task_history '
-      'WHERE task_date = ? AND id != ? '
-      'AND (leader_id = ? OR (leader_id IS NULL AND leader = ?)) '
-      'AND start_min IS NOT NULL AND end_min IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [
-        _dateStr,
-        editingId ?? -1,
-        leaderId,
-        name,
-        _min(end!),
-        _min(start!),
-      ],
-    );
+    final conflicts = <Map<String, dynamic>>[];
+    for (final record in await _conflictingHistories()) {
+      if (record['leader_id'] != leaderId &&
+          !(record['leader_id'] == null && record['leader'] == name)) {
+        continue;
+      }
+      for (final session in templateSessionsFromRecord(record)) {
+        if (draftSessions.any((draft) => _overlaps(session, draft))) {
+          conflicts.add({
+            'title': record['title'],
+            'task_date': DateFormat('yyyy-MM-dd').format(session.date),
+            'start_min': _min(session.start),
+            'end_min': _min(session.end),
+          });
+        }
+      }
+    }
+    return conflicts;
   }
 
   /// រកព្រះសង្ឃដែលបានជ្រើស ដែលមានបុណ្យផ្សេងជាន់ម៉ោងនៅថ្ងៃដូចគ្នា
@@ -447,38 +568,48 @@ class AppState extends ChangeNotifier {
       ...selectedPreachers.map((x) => x['id']).whereType<int>(),
       ...selectedPreceptGivers.map((x) => x['id']).whereType<int>(),
     }.toList();
-    if (start == null || end == null || ids.isEmpty) return [];
-    final db = await Db.instance;
-    final q = ids.map((_) => '?').join(',');
-    return db.rawQuery(
-      'SELECT DISTINCT staff_id, staff_name, start_min, end_min, title FROM ('
-      'SELECT ts.staff_id, ts.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_staff ts '
-      'JOIN task_history h ON h.id = ts.history_id '
-      'UNION ALL '
-      'SELECT tp.staff_id, tp.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_preachers tp '
-      'JOIN task_history h ON h.id = tp.history_id '
-      'UNION ALL '
-      'SELECT tg.staff_id, tg.staff_name, h.start_min, h.end_min, h.title, '
-      'h.id AS history_id, h.task_date FROM task_precept_givers tg '
-      'JOIN task_history h ON h.id = tg.history_id'
-      ') WHERE task_date = ? AND history_id != ? AND staff_id IN ($q) '
-      'AND start_min IS NOT NULL AND end_min IS NOT NULL '
-      'AND start_min < ? AND end_min > ?',
-      [
-        _dateStr,
-        editingId ?? -1,
-        ...ids,
-        _min(end!),
-        _min(start!),
-      ],
-    );
+    if (ids.isEmpty) return [];
+    final histories = {
+      for (final record in await _conflictingHistories()) record['id']: record,
+    };
+    final attendance = [
+      ...await Db.all('task_staff'),
+      ...await Db.all('task_preachers', orderBy: 'history_id'),
+      ...await Db.all('task_precept_givers', orderBy: 'history_id'),
+    ];
+    final conflicts = <Map<String, dynamic>>[];
+    final seen = <String>{};
+    for (final row in attendance) {
+      final history = histories[row['history_id']];
+      if (history == null || !ids.contains(row['staff_id'])) continue;
+      for (final session in templateSessionsFromRecord(history)) {
+        if (!draftSessions.any((draft) => _overlaps(session, draft))) continue;
+        final key =
+            '${row['history_id']}:${row['staff_id']}:${session.date}:${_min(session.start)}';
+        if (!seen.add(key)) continue;
+        conflicts.add({
+          'staff_id': row['staff_id'],
+          'staff_name': row['staff_name'],
+          'title': history['title'],
+          'task_date': DateFormat('yyyy-MM-dd').format(session.date),
+          'start_min': _min(session.start),
+          'end_min': _min(session.end),
+        });
+      }
+    }
+    return conflicts;
   }
 
   /// return false បើមានបុណ្យជាន់ម៉ោង (មិនរក្សាទុក)
   Future<bool> copyAndSave() async {
     _sanitizeAssignments();
+    final sessions = draftSessions;
+    for (var i = 0; i < sessions.length; i++) {
+      if (_min(sessions[i].end) <= _min(sessions[i].start)) return false;
+      if (sessions.skip(i + 1).any((other) => _overlaps(sessions[i], other))) {
+        return false;
+      }
+    }
     if (preachDharma && selectedPreachers.isEmpty) return false;
     if (preceptsType != null && selectedPreceptGivers.isEmpty) {
       return false;
@@ -514,14 +645,24 @@ class AppState extends ChangeNotifier {
     await db.transaction((txn) async {
       final int hid;
       if (editingId == null) {
-        hid = await txn.insert('task_history',
-            {...row, 'created_at': DateTime.now().toIso8601String()});
+        hid = await txn.insert('task_history', {
+          ...row,
+          'created_at': DateTime.now().toIso8601String(),
+        });
       } else {
         hid = editingId!;
-        await txn
-            .update('task_history', row, where: 'id = ?', whereArgs: [hid]);
-        await txn
-            .delete('task_staff', where: 'history_id = ?', whereArgs: [hid]);
+        final updated = await txn.update(
+          'task_history',
+          row,
+          where: 'id = ?',
+          whereArgs: [hid],
+        );
+        if (updated != 1) throw StateError('Assignment $hid no longer exists');
+        await txn.delete(
+          'task_staff',
+          where: 'history_id = ?',
+          whereArgs: [hid],
+        );
         await txn.delete(
           'task_preachers',
           where: 'history_id = ?',
@@ -533,6 +674,7 @@ class AppState extends ChangeNotifier {
           whereArgs: [hid],
         );
       }
+      await Db.replaceSchedule(txn, 'history', hid, draftSessions);
       for (final x in _eligibleSelectedStaff) {
         await txn.insert('task_staff', {
           'history_id': hid,

@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 
 import '../core/input_styles.dart';
 import '../core/khmer_lunar.dart';
+import 'app_text_field.dart';
 
 String formatPhoneNumber(String value) {
   final digits = value.replaceAll(RegExp(r'[^0-9]'), '');
@@ -80,13 +81,10 @@ Future<String?> askText(BuildContext context, String title,
     context: context,
     builder: (_) => AlertDialog(
       title: Text(title),
-      content: AppInputFocusGlow(
-        child: TextField(
-          controller: c,
-          autofocus: true,
-          style: appInputTextStyle,
-          decoration: InputDecoration(hintText: hint),
-        ),
+      content: AppTextField(
+        controller: c,
+        autofocus: true,
+        decoration: InputDecoration(hintText: hint),
       ),
       actions: [
         TextButton(
@@ -131,13 +129,13 @@ Future<Map<String, String>?> recordDialog(BuildContext context, String title,
         title: Text(title),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            AppInputFocusGlow(
-              child: TextField(
-                  controller: n,
-                  autofocus: true,
-                  style: appInputTextStyle,
-                  decoration: const InputDecoration(
-                      labelText: 'ឈ្មោះ', border: OutlineInputBorder())),
+            AppTextField(
+              controller: n,
+              autofocus: true,
+              decoration: const InputDecoration(
+                labelText: 'ឈ្មោះ',
+                border: OutlineInputBorder(),
+              ),
             ),
             const SizedBox(height: 12),
             if (isStaff) ...[
@@ -270,15 +268,14 @@ Future<Map<String, String>?> recordDialog(BuildContext context, String title,
               ),
               const SizedBox(height: 12),
               if (includePhone)
-                AppInputFocusGlow(
-                  child: TextField(
-                      controller: p,
-                      keyboardType: TextInputType.phone,
-                      inputFormatters: const [PhoneNumberInputFormatter()],
-                      style: appInputTextStyle,
-                      decoration: const InputDecoration(
-                          labelText: 'លេខទូរស័ព្ទ',
-                          border: OutlineInputBorder())),
+                AppTextField(
+                  controller: p,
+                  keyboardType: TextInputType.phone,
+                  inputFormatters: const [PhoneNumberInputFormatter()],
+                  decoration: const InputDecoration(
+                    labelText: 'លេខទូរស័ព្ទ',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
             ],
             if (showStatus && statusOptions.isNotEmpty) ...[

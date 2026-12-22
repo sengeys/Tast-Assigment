@@ -37,4 +37,28 @@ void main() {
 
     expect(titles, ['Newer template', 'Older template']);
   });
+
+  testWidgets('new template title can be created through searchable field',
+      (tester) async {
+    final state = AppState();
+    await tester.pumpWidget(
+      ChangeNotifierProvider<AppState>.value(
+        value: state,
+        child: const MaterialApp(home: TemplateEditScreen()),
+      ),
+    );
+    final titleField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField && widget.decoration?.labelText == 'ឈ្មោះបុណ្យ',
+    );
+    await tester.tap(titleField);
+    await tester.enterText(titleField, 'New festival');
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('បន្ថែម "New festival"'));
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<TextField>(titleField).controller!.text, 'New festival');
+    await tester.pumpWidget(const SizedBox.shrink());
+    state.dispose();
+  });
 }

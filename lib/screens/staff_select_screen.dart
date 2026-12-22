@@ -3,7 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/khmer.dart';
-import '../core/input_styles.dart';
+import '../widgets/app_text_field.dart';
 import '../core/roles.dart';
 import '../core/statuses.dart';
 import '../data/db.dart';
@@ -56,9 +56,8 @@ class _StaffSelectScreenState extends State<StaffSelectScreen> {
     return Scaffold(
       appBar: AppBar(
         title: _searchExpanded
-            ? TextField(
+            ? AppTextField(
                 autofocus: true,
-                style: appInputTextStyle,
                 decoration: const InputDecoration(
                   filled: false,
                   contentPadding: EdgeInsets.zero,

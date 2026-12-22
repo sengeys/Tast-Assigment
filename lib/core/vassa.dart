@@ -1,4 +1,8 @@
 import 'khmer_lunar_data.dart';
+import 'statuses.dart';
+
+const vassaCountMode = 'count';
+const vassaOrdinationDateMode = 'ordination_date';
 
 final DateTime _lunarBase = DateTime.utc(2019, 1, 1);
 
@@ -75,6 +79,8 @@ DateTime? vassaIncrementDateForYear(int year) => _findLunarDay(
       waning: true,
     );
 
+bool isManualVassaCountMode(Object? mode) => mode == vassaCountMode;
+
 int? completedVassaCount({
   required Object? ordinationDate,
   required DateTime throughDate,
@@ -114,6 +120,61 @@ int? completedVassaCount({
   return count;
 }
 
+DateTime? ordinationDateForVassaCount({
+  required int vassaCount,
+  required DateTime throughDate,
+  DateTime? existingDate,
+}) {
+  if (vassaCount < 0) return null;
+
+  final today = DateTime(throughDate.year, throughDate.month, throughDate.day);
+  final currentStartDate = vassaStartDateForYear(today.year);
+  final currentIncrementDate = vassaIncrementDateForYear(today.year);
+  if (currentStartDate == null || currentIncrementDate == null) return null;
+
+  final lastIncrementYear =
+      today.isBefore(currentIncrementDate) ? today.year - 1 : today.year;
+  final firstEligibleYear = lastIncrementYear - vassaCount + 1;
+  final sourceDate = existingDate ?? currentIncrementDate;
+
+  for (final year in [firstEligibleYear, firstEligibleYear - 1]) {
+    if (year < 1800) continue;
+    final DateTime candidate;
+    final int candidateFirstEligibleYear;
+    if (existingDate == null) {
+      candidate = vassaIncrementDateForYear(year) ??
+          _dateWithMonthDayInYear(sourceDate, year);
+      candidateFirstEligibleYear = year + 1;
+    } else {
+      final startDate = vassaStartDateForYear(year) ?? currentStartDate;
+      final isOnOrBeforeStart = sourceDate.month < startDate.month ||
+          (sourceDate.month == startDate.month &&
+              sourceDate.day <= startDate.day);
+      candidateFirstEligibleYear = year + (isOnOrBeforeStart ? 0 : 1);
+      candidate = _dateWithMonthDayInYear(sourceDate, year);
+    }
+    if (candidateFirstEligibleYear != firstEligibleYear) continue;
+
+    final calculatedCount = completedVassaCount(
+      ordinationDate: candidate,
+      throughDate: today,
+    );
+    if (calculatedCount == vassaCount || calculatedCount == null) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+DateTime _dateWithMonthDayInYear(DateTime date, int year) {
+  final daysInMonth = DateTime(year, date.month + 1, 0).day;
+  return DateTime(
+    year,
+    date.month,
+    date.day > daysInMonth ? daysInMonth : date.day,
+  );
+}
+
 bool shouldIncrementVassa({
   required Object? status,
   required Object? ordinationDate,
@@ -129,8 +190,18 @@ bool shouldIncrementVassa({
   return !dateOnly.isAfter(startOnly);
 }
 
+bool shouldIncrementVassaForRecord({
+  required Object? status,
+  required Object? vassaMode,
+  required Object? ordinationDate,
+  required DateTime vassaStartDate,
+}) =>
+    shouldIncrementVassa(
+      status: status,
+      ordinationDate: isManualVassaCountMode(vassaMode) ? null : ordinationDate,
+      vassaStartDate: vassaStartDate,
+    );
+
 bool isVassaExcludedStatus(Object? status) {
-  final normalizedStatus = (status ?? '').toString().trim();
-  return normalizedStatus == 'លាចាកសិក្ខាបទ' ||
-      normalizedStatus == 'បានចេញពីវត្តហើយ';
+  return isFormerMonkStatus(status);
 }

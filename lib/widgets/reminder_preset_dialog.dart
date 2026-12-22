@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../models/reminder_preset.dart';
+import 'app_text_field.dart';
 
 Future<ReminderPreset?> showReminderPresetEditor(
   BuildContext context, {
@@ -27,7 +28,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              TextField(
+              AppTextField(
                 controller: nameController,
                 autofocus: true,
                 decoration: const InputDecoration(
@@ -55,7 +56,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
               ),
               const SizedBox(height: 8),
               if (minuteOffset)
-                TextField(
+                AppTextField(
                   controller: minutesController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(
@@ -64,7 +65,7 @@ Future<ReminderPreset?> showReminderPresetEditor(
                   ),
                 )
               else ...[
-                TextField(
+                AppTextField(
                   controller: daysController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(

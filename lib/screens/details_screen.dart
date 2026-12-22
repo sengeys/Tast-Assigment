@@ -4,13 +4,15 @@ import 'package:provider/provider.dart';
 
 import '../core/khmer.dart';
 import '../core/khmer_lunar.dart';
-import '../core/input_styles.dart';
 import '../core/statuses.dart';
 import '../data/db.dart';
 import '../services/notification_service.dart';
 import '../state/app_state.dart';
 import '../widgets/dialogs.dart';
+import '../widgets/app_dropdown_button_form_field.dart';
+import '../widgets/app_text_field.dart';
 import '../widgets/reminder_preset_picker.dart';
+import '../widgets/schedule_editor.dart';
 import 'staff_select_screen.dart';
 import 'templates_screen.dart';
 
@@ -21,8 +23,16 @@ class DetailsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final s = context.watch<AppState>();
-    final eligibleLeaders =
-        s.leaders.where((leader) => canAttendAsLeader(leader['status']));
+    final eligibleLeaders = s.leaders.where(
+      (leader) => canAttendAsLeader(leader['status']),
+    );
+    final festivalTitles = <String>{
+      for (final record in [...s.history, ...s.templates])
+        if ((record['title'] ?? '').toString().trim().isNotEmpty)
+          (record['title'] ?? '').toString().trim(),
+      if (s.title.trim().isNotEmpty) s.title.trim(),
+    }.toList()
+      ..sort();
     return Scaffold(
       appBar: AppBar(
         title: const Text('ពេលវេលា និង ទីតាំង'),
@@ -45,20 +55,26 @@ class DetailsScreen extends StatelessWidget {
                 if (!context.mounted) return;
                 for (final preset in presets) {
                   if (preset.id != reminderId) continue;
-                  final eventAt =
-                      DateTime(s.date.year, s.date.month, s.date.day)
-                          .add(Duration(
-                    hours: s.start!.hour,
-                    minutes: s.start!.minute,
-                  ));
-                  if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
-                    if (context.mounted) {
+                  final times = s.draftSessions.isEmpty
+                      ? [
+                          DateTime(s.date.year, s.date.month, s.date.day,
+                              s.start!.hour, s.start!.minute)
+                        ]
+                      : [
+                          for (final session in s.draftSessions)
+                            DateTime(
+                                session.date.year,
+                                session.date.month,
+                                session.date.day,
+                                session.start.hour,
+                                session.start.minute),
+                        ];
+                  for (final eventAt in times) {
+                    if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
                       showSnack(
-                        context,
-                        'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី',
-                      );
+                          context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
+                      return;
                     }
-                    return;
                   }
                   break;
                 }
@@ -92,8 +108,11 @@ class DetailsScreen extends StatelessWidget {
             icon: const Icon(Icons.bookmark_add_outlined),
             tooltip: 'រក្សាទុកជាគំរូ',
             onPressed: () async {
-              final name =
-                  await askText(context, 'ឈ្មោះគំរូ', initial: s.title);
+              final name = await askText(
+                context,
+                'ឈ្មោះគំរូ',
+                initial: s.title,
+              );
               if (name == null || name.isEmpty) return;
               await s.saveAsTemplate(name);
               if (context.mounted) {
@@ -106,46 +125,97 @@ class DetailsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          AppInputFocusGlow(
-            child: TextFormField(
-              initialValue: s.title,
-              style: appInputTextStyle,
-              decoration: const InputDecoration(
-                labelText: 'ឈ្មោះបុណ្យ',
-                hintText: 'ឧ. សង្ឃទាន...',
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (v) => s.title = v,
+          AppDropdownButtonFormField<String>(
+            key: ValueKey(s.title),
+            initialValue: festivalTitles.contains(s.title) ? s.title : null,
+            searchable: true,
+            searchLabel: (value) => value ?? '',
+            onCreateItem: (name) async => name,
+            hint: const Text('ជ្រើសរើសឈ្មោះបុណ្យ...'),
+            decoration: const InputDecoration(
+              labelText: 'ឈ្មោះបុណ្យ',
+              border: OutlineInputBorder(),
             ),
-          ),
-          const SizedBox(height: 12),
-          ListTile(
-            tileColor: Colors.white,
-            shape: RoundedRectangleBorder(
-                side: const BorderSide(color: Colors.grey),
-                borderRadius: BorderRadius.circular(10)),
-            leading: const Icon(Icons.calendar_today),
-            title: Text(khDateFull(s.date)),
-            onTap: () async {
-              final d = await showDatePicker(
-                  context: context,
-                  initialDate: s.date,
-                  firstDate: DateTime(2024),
-                  lastDate: DateTime(2100));
-              if (d != null) s.update(() => s.date = d);
+            items: [
+              for (final title in festivalTitles)
+                DropdownMenuItem(value: title, child: Text(title)),
+            ],
+            onChanged: (value) {
+              if (value != null) s.update(() => s.title = value);
             },
           ),
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                  child: _timeTile(context, 'ម៉ោងចាប់ផ្តើម', s.start,
-                      (t) => s.update(() => s.start = t))),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: _timeTile(context, 'ម៉ោងបញ្ចប់', s.end,
-                      (t) => s.update(() => s.end = t))),
-            ],
+          if (s.scheduledSessions.isEmpty) ...[
+            ListTile(
+              tileColor: Colors.white,
+              shape: RoundedRectangleBorder(
+                side: const BorderSide(color: Colors.grey),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              leading: const Icon(Icons.calendar_today),
+              title: Text(khDateFull(s.date)),
+              onTap: () async {
+                final d = await showDatePicker(
+                  context: context,
+                  initialDate: s.date,
+                  firstDate: DateTime(2000),
+                  lastDate: DateTime(2100, 12, 31),
+                );
+                if (d != null) s.update(() => s.date = d);
+              },
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _timeTile(
+                    context,
+                    'ម៉ោងចាប់ផ្តើម',
+                    s.start,
+                    (t) => s.update(() => s.start = t),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _timeTile(
+                    context,
+                    'ម៉ោងបញ្ចប់',
+                    s.end,
+                    (t) => s.update(() => s.end = t),
+                  ),
+                ),
+              ],
+            ),
+          ] else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('កាលវិភាគដែលនឹងចាត់តាំង'),
+                for (final session in s.scheduledSessions)
+                  ListTile(
+                    leading: const Icon(Icons.calendar_today),
+                    title: Text(khDate(session.date)),
+                    subtitle: Text(
+                      '${khTime(session.start)} - ${khTime(session.end)}',
+                    ),
+                  ),
+              ],
+            ),
+          TextButton.icon(
+            onPressed: () async {
+              final sessions = await showScheduleEditor(
+                context,
+                sessions: s.draftSessions,
+                date: s.date,
+                start: s.start,
+                end: s.end,
+              );
+              if (context.mounted && sessions != null) {
+                s.setScheduledSessions(sessions);
+              }
+            },
+            icon: const Icon(Icons.edit_calendar_outlined),
+            label: const Text('បន្ថែមថ្ងៃ និងពេលវេលា'),
           ),
           const SizedBox(height: 12),
           Row(
@@ -157,32 +227,50 @@ class DetailsScreen extends StatelessWidget {
                           ? s.leaderId
                           : null,
                   hint: const Text('ជ្រើសរើសអាចារ្យ...'),
+                  searchable: true,
+                  searchLabel: (value) => value == null
+                      ? 'គ្មានអាចារ្យ'
+                      : eligibleLeaders
+                          .firstWhere(
+                            (leader) => leader['id'] == value,
+                          )['name']
+                          .toString(),
                   decoration: const InputDecoration(
-                      labelText: 'អាចារ្យ', border: OutlineInputBorder()),
+                    labelText: 'អាចារ្យ',
+                    border: OutlineInputBorder(),
+                  ),
                   items: [
                     const DropdownMenuItem<int?>(
-                        value: null,
-                        child: Text('គ្មានអាចារ្យ',
-                            style: TextStyle(color: Colors.grey))),
+                      value: null,
+                      child: Text(
+                        'គ្មានអាចារ្យ',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
                     for (final x in eligibleLeaders)
                       DropdownMenuItem<int?>(
-                          value: x['id'] as int, child: Text(x['name'])),
+                        value: x['id'] as int,
+                        child: Text(x['name']),
+                      ),
                   ],
                   onChanged: (v) => s.update(() => s.leaderId = v),
                 ),
               ),
-              SizedBox(
-                width: 12,
-              ),
+              SizedBox(width: 12),
               IconButton(
                 padding: EdgeInsets.all(14),
                 style: IconButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadiusGeometry.circular(10),
-                        side: BorderSide(color: Colors.grey.shade400)),
-                    backgroundColor: Color.lerp(
-                        Theme.of(context).primaryColor, Colors.white, 1),
-                    foregroundColor: Colors.grey.shade600),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadiusGeometry.circular(10),
+                    side: BorderSide(color: Colors.grey.shade400),
+                  ),
+                  backgroundColor: Color.lerp(
+                    Theme.of(context).primaryColor,
+                    Colors.white,
+                    1,
+                  ),
+                  foregroundColor: Colors.grey.shade600,
+                ),
                 icon: const Icon(Icons.add_circle_outline),
                 onPressed: () async {
                   final n = await askText(context, 'អាចារ្យថ្មី');
@@ -203,35 +291,45 @@ class DetailsScreen extends StatelessWidget {
                       ? s.place
                       : null,
                   hint: const Text('ជ្រើសរើសទីតាំង...'),
+                  searchable: true,
+                  searchLabel: (value) => value ?? 'គ្មានទីតាំង',
                   decoration: const InputDecoration(
-                      labelText: 'ទីតាំង', border: OutlineInputBorder()),
+                    labelText: 'ទីតាំង',
+                    border: OutlineInputBorder(),
+                  ),
                   items: [
                     const DropdownMenuItem<String?>(
-                        value: null,
-                        child: Text('គ្មានទីតាំង',
-                            style: TextStyle(color: Colors.grey))),
+                      value: null,
+                      child: Text(
+                        'គ្មានទីតាំង',
+                        style: TextStyle(color: Colors.grey),
+                      ),
+                    ),
                     for (final x in s.places)
                       DropdownMenuItem<String?>(
-                          value: x['name'] as String, child: Text(x['name'])),
+                        value: x['name'] as String,
+                        child: Text(x['name']),
+                      ),
                   ],
                   onChanged: (v) => s.update(() => s.place = v),
                 ),
               ),
-              SizedBox(
-                width: 12,
-              ),
+              SizedBox(width: 12),
               IconButton(
                 padding: EdgeInsets.all(14),
                 style: IconButton.styleFrom(
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadiusGeometry.circular(10),
-                        side: BorderSide(color: Colors.grey.shade400)),
-                    backgroundColor: Color.lerp(
-                        Theme.of(context).primaryColor, Colors.white, 1),
-                    foregroundColor: Colors.grey.shade600),
-                icon: const Icon(
-                  Icons.add_circle_outline,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadiusGeometry.circular(10),
+                    side: BorderSide(color: Colors.grey.shade400),
+                  ),
+                  backgroundColor: Color.lerp(
+                    Theme.of(context).primaryColor,
+                    Colors.white,
+                    1,
+                  ),
+                  foregroundColor: Colors.grey.shade600,
                 ),
+                icon: const Icon(Icons.add_circle_outline),
                 onPressed: () async {
                   final n = await askText(context, 'ទីតាំងថ្មី');
                   if (n == null || n.isEmpty) return;
@@ -243,19 +341,16 @@ class DetailsScreen extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 12),
-          AppInputFocusGlow(
-            child: TextFormField(
-              initialValue: s.note,
-              minLines: 2,
-              maxLines: null,
-              style: appInputTextStyle,
-              decoration: const InputDecoration(
-                labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
-                hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',
-                border: OutlineInputBorder(),
-              ),
-              onChanged: (v) => s.note = v,
+          AppTextFormField(
+            initialValue: s.note,
+            minLines: 2,
+            maxLines: null,
+            decoration: const InputDecoration(
+              labelText: 'បញ្ជាក់ (មិនចាំបាច់)',
+              hintText: 'ឧ. យកបាត្រ និង ស្រាក់...',
+              border: OutlineInputBorder(),
             ),
+            onChanged: (v) => s.note = v,
           ),
           const SizedBox(height: 16),
           FilledButton.icon(
@@ -272,7 +367,8 @@ class DetailsScreen extends StatelessWidget {
     final messenger = ScaffoldMessenger.of(context);
     if (s.start == null || s.end == null) {
       messenger.showSnackBar(
-          const SnackBar(content: Text('សូមកំណត់ម៉ោងចាប់ផ្តើម និងម៉ោងបញ្ចប់')));
+        const SnackBar(content: Text('សូមកំណត់ម៉ោងចាប់ផ្តើម និងម៉ោងបញ្ចប់')),
+      );
       return;
     }
     if (s.reminderPresetId != null) {
@@ -281,23 +377,30 @@ class DetailsScreen extends StatelessWidget {
       final preset =
           presets.where((item) => item.id == s.reminderPresetId).firstOrNull;
       if (preset != null) {
-        final eventAt = DateTime(s.date.year, s.date.month, s.date.day).add(
-          Duration(hours: s.start!.hour, minutes: s.start!.minute),
-        );
-        if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
-          messenger.showSnackBar(
-            const SnackBar(
-              content: Text('ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី'),
-            ),
+        for (final session in s.draftSessions) {
+          final eventAt = DateTime(
+            session.date.year,
+            session.date.month,
+            session.date.day,
+            session.start.hour,
+            session.start.minute,
           );
-          return;
+          if (!preset.scheduledAt(eventAt).isBefore(eventAt)) {
+            messenger.showSnackBar(
+              const SnackBar(
+                content: Text('ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី'),
+              ),
+            );
+            return;
+          }
         }
       }
     }
     if (s.end!.hour * 60 + s.end!.minute <=
         s.start!.hour * 60 + s.start!.minute) {
       messenger.showSnackBar(
-          const SnackBar(content: Text('ម៉ោងបញ្ចប់ត្រូវនៅក្រោយម៉ោងចាប់ផ្តើម')));
+        const SnackBar(content: Text('ម៉ោងបញ្ចប់ត្រូវនៅក្រោយម៉ោងចាប់ផ្តើម')),
+      );
       return;
     }
     final leaderConflicts = await s.findLeaderConflicts();
@@ -315,11 +418,14 @@ class DetailsScreen extends StatelessWidget {
           icon: const Icon(Icons.warning_amber, color: Colors.orange),
           title: const Text('អាចារ្យជាន់ពេលគ្នា'),
           content: SingleChildScrollView(
-            child: Text([
-              'អាចារ្យដែលបានជ្រើសរើសមានបុណ្យផ្សេងនៅថ្ងៃនេះរួចហើយ៖',
-              '',
-              for (final c in leaderConflicts) '• ${c['title']} (${range(c)})',
-            ].join('\n')),
+            child: Text(
+              [
+                'អាចារ្យដែលបានជ្រើសរើសមានបុណ្យផ្សេងជាន់កាលវិភាគរួចហើយ៖',
+                '',
+                for (final c in leaderConflicts)
+                  '• ${c['title']} (${khDate(DateTime.parse(c['task_date'] as String))} · ${range(c)})',
+              ].join('\n'),
+            ),
           ),
           actions: [
             TextButton(
@@ -341,11 +447,13 @@ class DetailsScreen extends StatelessWidget {
       s.preceptGiverIds.removeWhere(s.busyStaffIds.contains);
     });
     if (removedCount > 0) {
-      messenger.showSnackBar(SnackBar(
-        content: Text(
-          'ព្រះសង្ឃ ${kh(removedCount)} អង្គជាន់ម៉ោងគ្នា ហើយត្រូវបានដោះជ្រើសរើស',
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'ព្រះសង្ឃ ${kh(removedCount)} អង្គជាន់ម៉ោងគ្នា ហើយត្រូវបានដោះជ្រើសរើស',
+          ),
         ),
-      ));
+      );
     }
     Navigator.push(
       context,
@@ -353,20 +461,28 @@ class DetailsScreen extends StatelessWidget {
     );
   }
 
-  Widget _timeTile(BuildContext context, String label, TimeOfDay? t,
-      ValueChanged<TimeOfDay> onPick) {
+  Widget _timeTile(
+    BuildContext context,
+    String label,
+    TimeOfDay? t,
+    ValueChanged<TimeOfDay> onPick,
+  ) {
     return ListTile(
       tileColor: Colors.white,
       shape: RoundedRectangleBorder(
-          side: const BorderSide(color: Colors.grey),
-          borderRadius: BorderRadius.circular(10)),
+        side: const BorderSide(color: Colors.grey),
+        borderRadius: BorderRadius.circular(10),
+      ),
       title: Text(label, style: const TextStyle(fontSize: 12)),
-      subtitle: Text(t == null ? '—' : khTime(t),
-          style: const TextStyle(fontSize: 16, color: Color(0xFF19191D))),
+      subtitle: Text(
+        t == null ? '—' : khTime(t),
+        style: const TextStyle(fontSize: 16, color: Color(0xFF19191D)),
+      ),
       onTap: () async {
         final r = await showTimePicker(
-            context: context,
-            initialTime: t ?? const TimeOfDay(hour: 7, minute: 0));
+          context: context,
+          initialTime: t ?? const TimeOfDay(hour: 7, minute: 0),
+        );
         if (r != null) onPick(r);
       },
     );
