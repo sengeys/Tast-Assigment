@@ -56,7 +56,7 @@ class AppTextField extends StatelessWidget {
       child: TextField(
         controller: controller,
         focusNode: focusNode,
-        decoration: decoration,
+        decoration: appInputDecoration(decoration),
         onChanged: onChanged,
         onSubmitted: onSubmitted,
         onTap: onTap,
@@ -133,7 +133,7 @@ class AppTextFormField extends StatelessWidget {
         controller: controller,
         initialValue: initialValue,
         focusNode: focusNode,
-        decoration: decoration,
+        decoration: appInputDecoration(decoration),
         onChanged: onChanged,
         onSaved: onSaved,
         onTap: onTap,

@@ -52,10 +52,22 @@ String historyTimeText(Map<String, dynamic> h) {
   return b == null ? f(a as int) : '${f(a as int)} - ${f(b as int)}';
 }
 
-String historyDateText(Map<String, dynamic> h) {
+String historyStartTimeText(Map<String, dynamic> h) {
   final session = _displaySession(h);
-  if (session != null) return khDate(session.date);
-  final d = DateTime.tryParse((h['task_date'] ?? '').toString());
+  if (session != null) return kh(fmtTime(session.start));
+  final minutes = h['start_min'];
+  if (minutes == null) return '';
+  return kh(fmtTime(TimeOfDay(hour: (minutes as int) ~/ 60, minute: minutes % 60)));
+}
+
+DateTime? historyDate(Map<String, dynamic> h) {
+  final session = _displaySession(h);
+  if (session != null) return session.date;
+  return DateTime.tryParse((h['task_date'] ?? '').toString());
+}
+
+String historyDateText(Map<String, dynamic> h) {
+  final d = historyDate(h);
   return d == null ? '' : khDate(d);
 }
 

@@ -14,6 +14,15 @@ const appInputTextStyle = TextStyle(
   fontFamily: 'NotoSansKhmer',
 );
 
+InputDecoration appInputDecoration(InputDecoration decoration) =>
+    decoration.copyWith(
+      border: decoration.border ?? const OutlineInputBorder(),
+      labelStyle: decoration.labelStyle ??
+          const TextStyle(fontSize: 16, color: Colors.grey),
+      hintStyle: decoration.hintStyle ??
+          const TextStyle(fontSize: 16, color: Colors.grey),
+    );
+
 class AppInputFocusGlow extends StatefulWidget {
   const AppInputFocusGlow(
       {required this.child, this.enabled = true, super.key});

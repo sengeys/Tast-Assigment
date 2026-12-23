@@ -1,11 +1,14 @@
 // អេក្រង់ដើម: ប្រវត្តិការចាត់តាំង
 import 'dart:async';
 
+import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/assignment_timeline_status.dart';
 import '../core/khmer.dart';
+import '../core/khmer_lunar_data.dart';
+import '../core/relative_time.dart';
 import '../core/template_schedule.dart';
 import '../data/db.dart';
 import '../state/app_state.dart';
@@ -39,6 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedFilter = 0;
   bool _historySelectionMode = false;
   Timer? _timer;
+  Timer? _clockTimer;
+  final ValueNotifier<DateTime> _clock = ValueNotifier(DateTime.now());
 
   @override
   void initState() {
@@ -48,11 +53,16 @@ class _HomeScreenState extends State<HomeScreen> {
       unawaited(NotificationService.instance.reconcileDueNotifications());
       if (mounted) setState(() {});
     });
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _clock.value = DateTime.now();
+    });
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _clockTimer?.cancel();
+    _clock.dispose();
     _filterController.dispose();
     super.dispose();
   }
@@ -155,16 +165,27 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final sessions = templateSessionsFromRecord(history);
     final now = DateTime.now();
-    final eventTimes = (sessions.isEmpty
-            ? [DateTime(date.year, date.month, date.day)
-                .add(Duration(minutes: startMinute))]
-            : [
-                for (final session in sessions)
-                  DateTime(session.date.year, session.date.month, session.date.day,
-                      session.start.hour, session.start.minute),
-              ])
-        .where((eventAt) => eventAt.isAfter(now))
-        .toList();
+    final eventTimes =
+        (sessions.isEmpty
+                ? [
+                    DateTime(
+                      date.year,
+                      date.month,
+                      date.day,
+                    ).add(Duration(minutes: startMinute)),
+                  ]
+                : [
+                    for (final session in sessions)
+                      DateTime(
+                        session.date.year,
+                        session.date.month,
+                        session.date.day,
+                        session.start.hour,
+                        session.start.minute,
+                      ),
+                  ])
+            .where((eventAt) => eventAt.isAfter(now))
+            .toList();
     if (eventTimes.isEmpty) {
       showSnack(context, 'កម្មវិធីបានចាប់ផ្ដើមហើយ មិនអាចកំណត់ការរំលឹកបានទេ');
       return;
@@ -177,8 +198,9 @@ class _HomeScreenState extends State<HomeScreen> {
     );
     if (!mounted || selectedId == null) return;
 
-    final reminderId =
-        selectedId == useGlobalReminderSetting ? null : selectedId;
+    final reminderId = selectedId == useGlobalReminderSetting
+        ? null
+        : selectedId;
     if (reminderId != null) {
       final presets = await NotificationService.instance.loadReminderPresets();
       if (!mounted) return;
@@ -187,18 +209,15 @@ class _HomeScreenState extends State<HomeScreen> {
         showSnack(context, 'រកមិនឃើញការកំណត់រំលឹកនេះទេ');
         return;
       }
-      if (eventTimes.any((eventAt) =>
-          !preset.scheduledAt(eventAt).isBefore(eventAt))) {
+      if (eventTimes.any(
+        (eventAt) => !preset.scheduledAt(eventAt).isBefore(eventAt),
+      )) {
         showSnack(context, 'ពេលរំលឹកត្រូវតែមុនម៉ោងចាប់ផ្ដើមកម្មវិធី');
         return;
       }
     }
 
-    await Db.update(
-      'task_history',
-      id,
-      {'reminder_preset_id': reminderId},
-    );
+    await Db.update('task_history', id, {'reminder_preset_id': reminderId});
     await state.load();
     await NotificationService.instance.rescheduleAll();
     if (mounted) showSnack(context, 'បានកំណត់ការរំលឹករួចរាល់ ✔');
@@ -395,9 +414,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 Navigator.pop(context);
                 Navigator.push(
                   context,
-                  MaterialPageRoute(
-                    builder: (_) => const AppSettingsScreen(),
-                  ),
+                  MaterialPageRoute(builder: (_) => const AppSettingsScreen()),
                 );
               },
             ),
@@ -410,16 +427,23 @@ class _HomeScreenState extends State<HomeScreen> {
               child: Theme(
                 data: theme.copyWith(dividerColor: Colors.transparent),
                 child: ExpansionTile(
-                  leading: Icon(Icons.manage_accounts_outlined,
-                      color: theme.colorScheme.primary),
+                  leading: Icon(
+                    Icons.manage_accounts_outlined,
+                    color: theme.colorScheme.primary,
+                  ),
                   title: const Text('គ្រប់គ្រងទិន្នន័យ'),
                   children: [
                     for (final category in ManageCategory.values)
                       ListTile(
-                        contentPadding:
-                            const EdgeInsets.only(left: 56, right: 16),
-                        leading: Icon(category.icon,
-                            color: theme.colorScheme.primary, size: 20),
+                        contentPadding: const EdgeInsets.only(
+                          left: 56,
+                          right: 16,
+                        ),
+                        leading: Icon(
+                          category.icon,
+                          color: theme.colorScheme.primary,
+                          size: 20,
+                        ),
                         title: Text('គ្រប់គ្រង${category.title}'),
                         onTap: () {
                           Navigator.pop(context);
@@ -556,31 +580,124 @@ class _HomeScreenState extends State<HomeScreen> {
               onPageChanged: (index) => setState(() => _selectedFilter = index),
               itemBuilder: (context, index) {
                 final selectedStatus = AssignmentStatusFilterBar.filters[index];
-                final filteredHistory = [
-                  for (var i = 0; i < s.history.length; i++)
-                    if (selectedStatus == null || statuses[i] == selectedStatus)
-                      s.history[i],
-                ];
+                final filteredHistory =
+                    [
+                      for (var i = 0; i < s.history.length; i++)
+                        if (selectedStatus == null ||
+                            statuses[i] == selectedStatus)
+                          (
+                            history: s.history[i],
+                            assignedAt: historyDate(s.history[i]),
+                            createdAt: DateTime.tryParse(
+                              (s.history[i]['created_at'] ?? '').toString(),
+                            )?.toLocal(),
+                            originalIndex: i,
+                          ),
+                    ]..sort((a, b) {
+                      final aDate = a.assignedAt;
+                      final bDate = b.assignedAt;
+                      if (aDate == null && bDate != null) return 1;
+                      if (aDate != null && bDate == null) return -1;
+                      if (aDate != null && bDate != null) {
+                        final year = bDate.year.compareTo(aDate.year);
+                        if (year != 0) return year;
+                        final month = bDate.month.compareTo(aDate.month);
+                        if (month != 0) return month;
+                      }
+                      final aCreated = a.createdAt;
+                      final bCreated = b.createdAt;
+                      if (aCreated == null && bCreated != null) return 1;
+                      if (aCreated != null && bCreated == null) return -1;
+                      final comparison = aCreated == null
+                          ? 0
+                          : bCreated!.compareTo(aCreated);
+                      return comparison != 0
+                          ? comparison
+                          : a.originalIndex.compareTo(b.originalIndex);
+                    });
+                final monthCounts = <(int, int), int>{};
+                for (final entry in filteredHistory) {
+                  final date = entry.assignedAt;
+                  if (date == null) continue;
+                  monthCounts.update(
+                    (date.year, date.month),
+                    (count) => count + 1,
+                    ifAbsent: () => 1,
+                  );
+                }
                 return filteredHistory.isEmpty
                     ? Center(
-                        child: Text(s.history.isEmpty
-                            ? 'មិនទាន់មានប្រវត្តិ ចុច «ចាត់ទៅបុណ្យថ្មី» ដើម្បីចាប់ផ្តើម'
-                            : 'មិនមានប្រតិបត្តិការក្នុងស្ថានភាព «${AssignmentStatusFilterBar.labels[index]}» ទេ។'),
+                        child: Text(
+                          s.history.isEmpty
+                              ? 'មិនទាន់មានប្រវត្តិ ចុច «ចាត់ទៅបុណ្យថ្មី» ដើម្បីចាប់ផ្តើម'
+                              : 'មិនមានប្រតិបត្តិការក្នុងស្ថានភាព «${AssignmentStatusFilterBar.labels[index]}» ទេ។',
+                        ),
                       )
-                    : ListView.builder(
+                    : ListView.separated(
                         padding: const EdgeInsets.only(top: 8, bottom: 88),
                         itemCount: filteredHistory.length,
+                        separatorBuilder: (context, i) {
+                          final current = filteredHistory[i].assignedAt;
+                          final next = filteredHistory[i + 1].assignedAt;
+                          if (current == null && next == null ||
+                              current != null &&
+                                  next != null &&
+                                  current.year == next.year &&
+                                  current.month == next.month) {
+                            return const SizedBox.shrink();
+                          }
+                          final label = next == null
+                              ? 'មិនមានថ្ងៃបុណ្យ'
+                              : '${kSolarMonthNames[next.month - 1]}, ${kh(next.year)} '
+                                    '(${kh(monthCounts[(next.year, next.month)]!)} បុណ្យ)';
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              children: [
+                                const Expanded(child: Divider()),
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                  ),
+                                  child: Text(
+                                    label,
+                                    style: Theme.of(
+                                      context,
+                                    ).textTheme.bodySmall,
+                                  ),
+                                ),
+                                const Expanded(child: Divider()),
+                              ],
+                            ),
+                          );
+                        },
                         itemBuilder: (_, i) {
-                          final h = filteredHistory[i];
+                          final h = filteredHistory[i].history;
                           final id = h['id'] as int;
                           final selected = _selectedHistoryIds.contains(id);
                           final ended = historyEnded(h);
-                          final time = historyTimeText(h);
+                          final assignedAt = filteredHistory[i].assignedAt;
+                          final date = assignedAt == null
+                              ? ''
+                              : khDate(assignedAt);
+                          final time = historyStartTimeText(h);
+                          final dateAndTime = [
+                            if (date.isNotEmpty) date,
+                            if (time.isNotEmpty) time,
+                          ].join(' • ');
                           final names = (h['staff_names'] ?? '').toString();
-                          final count =
-                              names.isEmpty ? 0 : names.split(', ').length;
+                          final count = names.isEmpty
+                              ? 0
+                              : names.split(', ').length;
+                          final createdAt = filteredHistory[i].createdAt;
                           final colors = Theme.of(context).colorScheme;
                           final borderRadius = BorderRadius.circular(12);
+                          const timeButtonRadius = BorderRadius.all(
+                            Radius.circular(8),
+                          );
                           return Container(
                             margin: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -590,19 +707,22 @@ class _HomeScreenState extends State<HomeScreen> {
                               color: selected
                                   ? colors.primaryContainer
                                   : ended
-                                      ? Colors.white
-                                      : Color.lerp(
-                                          Colors.white,
-                                          colors.primaryContainer,
-                                          0.45,
-                                        ),
+                                  ? Colors.white
+                                  : Color.lerp(
+                                      Colors.white,
+                                      colors.primaryContainer,
+                                      0.45,
+                                    ),
                               borderRadius: borderRadius,
                             ),
                             child: Material(
                               color: Colors.transparent,
                               borderRadius: borderRadius,
                               child: ListTile(
-                                contentPadding: const EdgeInsets.all(12),
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
+                                ),
                                 shape: RoundedRectangleBorder(
                                   borderRadius: borderRadius,
                                 ),
@@ -619,15 +739,76 @@ class _HomeScreenState extends State<HomeScreen> {
                                         ended
                                             ? Icons.check_circle_outline_rounded
                                             : Icons.schedule,
-                                        color:
-                                            colors.primary.withValues(alpha: 1),
+                                        color: colors.primary.withValues(
+                                          alpha: 1,
+                                        ),
                                       ),
-                                title:
-                                    Text('${h['title']}  •  ${kh(count)} អង្គ'),
+                                title: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${h['title']}  •  ${kh(count)} អង្គ',
+                                      ),
+                                    ),
+                                    if (createdAt != null) ...[
+                                      const SizedBox(width: 8),
+                                      PopupMenuButton<void>(
+                                        tooltip: '',
+                                        position: PopupMenuPosition.under,
+                                        borderRadius: timeButtonRadius,
+                                        shape: const RoundedRectangleBorder(
+                                          borderRadius: timeButtonRadius,
+                                        ),
+                                        clipBehavior: Clip.antiAlias,
+                                        menuPadding: const EdgeInsets.symmetric(
+                                          vertical: 0,
+                                          horizontal: 0,
+                                        ),
+                                        itemBuilder: (context) => [
+                                          PopupMenuItem<void>(
+                                            child: Text(
+                                              DateFormat(
+                                                'MM/dd/yyyy, h:mm a',
+                                                'en_US',
+                                              ).format(createdAt),
+                                            ),
+                                          ),
+                                        ],
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 6,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: colors.primary.withValues(
+                                              alpha: 0.08,
+                                            ),
+                                            borderRadius: timeButtonRadius,
+                                          ),
+                                          child:
+                                              ValueListenableBuilder<DateTime>(
+                                                valueListenable: _clock,
+                                                builder: (context, now, _) =>
+                                                    Text(
+                                                      formatRelativeTime(
+                                                        createdAt,
+                                                        now,
+                                                      ),
+                                                      style: Theme.of(
+                                                        context,
+                                                      ).textTheme.bodySmall,
+                                                    ),
+                                              ),
+                                        ),
+                                      ),
+                                      SizedBox(width: 2),
+                                    ],
+                                  ],
+                                ),
                                 subtitle: Text(
                                   [
-                                    historyDateText(h),
-                                    if (time.isNotEmpty) time,
+                                    if (dateAndTime.isNotEmpty) dateAndTime,
                                     if ((h['place'] ?? '')
                                         .toString()
                                         .isNotEmpty)
@@ -635,8 +816,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                     if ((h['leader'] ?? '')
                                         .toString()
                                         .isNotEmpty)
-                                      'អាចារ្យ៖ ${h['leader']}',
-                                    if (names.isNotEmpty) 'ព្រះសង្ឃ៖ $names',
+                                      'អាចារ្យ ៖ ${h['leader']}',
+                                    if (names.isNotEmpty) 'ព្រះសង្ឃ ៖ $names',
                                   ].join('\n'),
                                   maxLines: 4,
                                   overflow: TextOverflow.ellipsis,
@@ -645,12 +826,12 @@ class _HomeScreenState extends State<HomeScreen> {
                                 onTap: _historySelectionMode
                                     ? () => _toggleHistorySelection(h)
                                     : () => Navigator.push(
-                                          context,
-                                          MaterialPageRoute(
-                                            builder: (_) =>
-                                                HistoryDetailScreen(id: id),
-                                          ),
+                                        context,
+                                        MaterialPageRoute(
+                                          builder: (_) =>
+                                              HistoryDetailScreen(id: id),
                                         ),
+                                      ),
                                 onLongPress: _historySelectionMode
                                     ? () => _toggleHistorySelection(h)
                                     : () => _showHistoryActions(s, h),

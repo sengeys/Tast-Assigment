@@ -146,7 +146,6 @@ class _NotificationSettingsScreenState
                     initialValue: _leadMinutes,
                     decoration: const InputDecoration(
                       labelText: 'រំលឹកមុនម៉ោង',
-                      border: OutlineInputBorder(),
                     ),
                     items: [
                       for (final minutes in [0, 5, 10, 15, 30, 60])

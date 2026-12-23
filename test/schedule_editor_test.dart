@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:task_assignment/core/template_schedule.dart';
+import 'package:task_assignment/widgets/app_date_picker_tile.dart';
+import 'package:task_assignment/widgets/app_time_picker_tile.dart';
 import 'package:task_assignment/widgets/schedule_editor.dart';
 
 void main() {
@@ -79,5 +81,49 @@ void main() {
     await tester.tap(find.text('រក្សាទុកកាលវិភាគ'));
     await tester.pump();
     expect(find.text('វេនទាំងនេះមានម៉ោងជាន់គ្នា'), findsOneWidget);
+  });
+
+  testWidgets('shared pickers update times and reject duplicate dates', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showScheduleEditor(
+                context,
+                sessions: [],
+                date: DateTime(2026, 12, 22),
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(AppTimePickerTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(find.text('០៧:០០ ព្រឹក'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('បន្ថែមថ្ងៃ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('បន្ថែមថ្ងៃ'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byType(AppDatePickerTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(AppDatePickerTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('23').last);
+    await tester.tap(find.text('OK'));
+    await tester.pump();
+
+    expect(find.text('កាលបរិច្ឆេទនេះមានក្នុងបញ្ជីរួចហើយ'), findsOneWidget);
+    expect(find.byType(AppDatePickerTile), findsNWidgets(2));
   });
 }

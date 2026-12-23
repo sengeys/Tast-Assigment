@@ -4,7 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../core/input_styles.dart' show AppInputFocusGlow, appInputTextStyle;
+import '../core/input_styles.dart'
+    show AppInputFocusGlow, appInputDecoration, appInputTextStyle;
 
 class AppDropdownMenuNotification extends Notification {
   const AppDropdownMenuNotification(this.isOpen);
@@ -326,9 +327,10 @@ class _AppDropdownButtonFormFieldState<T>
       builder: (context, constraints) {
         final menuWidth =
             constraints.hasBoundedWidth ? constraints.maxWidth : null;
-        final effectiveDecoration =
-            (widget.decoration ?? const InputDecoration())
-                .applyDefaults(InputDecorationTheme.of(context));
+        final decoration = widget.decoration ?? const InputDecoration();
+        final effectiveDecoration = appInputDecoration(
+          decoration,
+        ).applyDefaults(InputDecorationTheme.of(context));
         final effectiveHint = widget.hint ??
             (effectiveDecoration.hintText == null
                 ? null
@@ -481,20 +483,23 @@ class _AppDropdownButtonFormFieldState<T>
         final anchorTrigger = widget.searchable
             ? SizedBox(
                 key: _fieldKey,
-                child: TextField(
-                  controller: _searchController,
-                  focusNode: _searchFocusNode,
-                  readOnly: widget.onChanged == null,
-                  style: appInputTextStyle,
-                  decoration: searchDecoration,
-                  onTap: _openMenu,
-                  onTapOutside: (_) => _closeMenuAndUnfocus(),
-                  onChanged: (value) {
-                    setState(() => _filterQuery = value.trim());
-                    if (!_menuController.isOpen && !_openingMenu) {
-                      unawaited(_openMenu());
-                    }
-                  },
+                child: TextFieldTapRegion(
+                  consumeOutsideTaps: _searchFocusNode.hasFocus,
+                  child: TextField(
+                    controller: _searchController,
+                    focusNode: _searchFocusNode,
+                    readOnly: widget.onChanged == null,
+                    style: appInputTextStyle,
+                    decoration: searchDecoration,
+                    onTap: _openMenu,
+                    onTapOutside: (_) => _closeMenuAndUnfocus(),
+                    onChanged: (value) {
+                      setState(() => _filterQuery = value.trim());
+                      if (!_menuController.isOpen && !_openingMenu) {
+                        unawaited(_openMenu());
+                      }
+                    },
+                  ),
                 ),
               )
             : InkWell(
