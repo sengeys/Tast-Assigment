@@ -22,7 +22,7 @@ import 'notification_inbox_screen.dart';
 import 'notification_settings_screen.dart';
 import '../services/notification_service.dart';
 import '../widgets/dialogs.dart';
-import '../widgets/assignment_status_filter_bar.dart';
+import '../widgets/app_status_filter_bar.dart';
 import '../widgets/reminder_preset_picker.dart';
 import 'stats_screen.dart';
 import 'templates_screen.dart';
