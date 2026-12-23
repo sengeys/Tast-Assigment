@@ -1,4 +1,6 @@
 // អេក្រង់គំរូការងារ និងអេក្រង់បង្កើត/កែគំរូ
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -7,6 +9,7 @@ import '../core/template_schedule.dart';
 import '../data/db.dart';
 import '../services/notification_service.dart';
 import '../state/app_state.dart';
+import '../widgets/app_relative_time_button.dart';
 import '../widgets/dialogs.dart';
 import '../widgets/reminder_preset_picker.dart';
 import 'details_screen.dart';
@@ -38,9 +41,21 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
   final PageController _filterController = PageController();
   final Set<int> _selectedTemplateIds = {};
   bool _selectionMode = false;
+  final ValueNotifier<DateTime> _clock = ValueNotifier(DateTime.now());
+  Timer? _clockTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _clockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      _clock.value = DateTime.now();
+    });
+  }
 
   @override
   void dispose() {
+    _clockTimer?.cancel();
+    _clock.dispose();
     _filterController.dispose();
     super.dispose();
   }
@@ -476,6 +491,9 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                     final id = template['id'] as int;
                     final archived = template['archived'] == 1;
                     final selected = _selectedTemplateIds.contains(id);
+                    final createdAt = DateTime.tryParse(
+                      (template['created_at'] ?? '').toString(),
+                    )?.toLocal();
                     final colors = Theme.of(context).colorScheme;
                     final borderRadius = BorderRadius.circular(12);
                     final startTime = (template['start_time'] ?? '').toString();
@@ -534,27 +552,43 @@ class _TemplatesScreenState extends State<TemplatesScreen> {
                                       : Icons.assignment,
                                   color: colors.primary.withValues(alpha: 0.60),
                                 ),
-                          title: Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: (template['title'] ?? '').toString(),
-                                ),
-                                const TextSpan(text: ' • '),
-                                TextSpan(
-                                  text: template['is_temporary'] == 1
-                                      ? 'បណ្ដោះអាសន្ន'
-                                      : 'អចិន្ត្រៃយ៍',
-                                  style: TextStyle(
-                                    color: template['is_temporary'] == 1 &&
-                                            !archived
-                                        ? Colors.orange.shade800
-                                        : null,
-                                    fontWeight: FontWeight.w600,
+                          title: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                child: Text.rich(
+                                  TextSpan(
+                                    children: [
+                                      TextSpan(
+                                        text: (template['title'] ?? '')
+                                            .toString(),
+                                      ),
+                                      const TextSpan(text: ' • '),
+                                      TextSpan(
+                                        text: template['is_temporary'] == 1
+                                            ? 'បណ្ដោះអាសន្ន'
+                                            : 'អចិន្ត្រៃយ៍',
+                                        style: TextStyle(
+                                          color: template['is_temporary'] == 1 &&
+                                                  !archived
+                                              ? Colors.orange.shade800
+                                              : null,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
+                              ),
+                              if (createdAt != null) ...[
+                                const SizedBox(width: 8),
+                                AppRelativeTimeButton(
+                                  createdAt: createdAt,
+                                  clock: _clock,
+                                ),
+                                const SizedBox(width: 2),
                               ],
-                            ),
+                            ],
                           ),
                           subtitle: Text(
                             subtitle,

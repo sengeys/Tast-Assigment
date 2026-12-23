@@ -14,7 +14,7 @@ class Db {
     final path = p.join(await getDatabasesPath(), 'task_assign.db');
     return openDatabase(
       path,
-      version: 16,
+      version: 17,
       onUpgrade: (d, oldV, newV) async {
         if (oldV < 5) {
           await d.execute('ALTER TABLE templates ADD COLUMN note TEXT');
@@ -137,6 +137,9 @@ class Db {
         if (oldV < 16) {
           await _createScheduleSessions(d);
         }
+        if (oldV < 17) {
+          await d.execute('ALTER TABLE templates ADD COLUMN created_at TEXT');
+        }
       },
       onCreate: (d, v) async {
         await d.execute(
@@ -161,7 +164,7 @@ class Db {
           'id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, role TEXT, '
           'start_time TEXT, end_time TEXT, leader_id INTEGER, place TEXT, note TEXT, '
           'is_temporary INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, '
-          'task_date TEXT, reminder_preset_id TEXT)',
+          'task_date TEXT, reminder_preset_id TEXT, created_at TEXT)',
         );
         await d.execute(
           'CREATE TABLE task_history('
@@ -201,6 +204,7 @@ class Db {
           'end_time': '10:00',
           'leader_id': 1,
           'place': 'រំចេក៣',
+          'created_at': DateTime.now().toIso8601String(),
         });
       },
     );
@@ -267,7 +271,11 @@ class Db {
   }) async {
     final db = await instance;
     return db.transaction((txn) async {
-      final templateId = id ?? await txn.insert('templates', values);
+      final templateId = id ??
+          await txn.insert('templates', {
+            ...values,
+            'created_at': DateTime.now().toIso8601String(),
+          });
       if (id != null) {
         final updated = await txn
             .update('templates', values, where: 'id = ?', whereArgs: [id]);

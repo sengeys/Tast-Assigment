@@ -28,6 +28,9 @@ void main() {
         await db.execute(
           'CREATE TABLE app_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
         );
+        await db.execute(
+          'CREATE TABLE templates(id INTEGER PRIMARY KEY, title TEXT)',
+        );
         await db.execute('CREATE TABLE task_history('
             'id INTEGER PRIMARY KEY, task_date TEXT, start_min INTEGER, end_min INTEGER)');
         await db.insert('task_history', {

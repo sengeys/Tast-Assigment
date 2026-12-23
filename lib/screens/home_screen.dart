@@ -1,14 +1,12 @@
 // អេក្រង់ដើម: ប្រវត្តិការចាត់តាំង
 import 'dart:async';
 
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../core/assignment_timeline_status.dart';
 import '../core/khmer.dart';
 import '../core/khmer_lunar_data.dart';
-import '../core/relative_time.dart';
 import '../core/template_schedule.dart';
 import '../data/db.dart';
 import '../state/app_state.dart';
@@ -22,6 +20,7 @@ import 'notification_inbox_screen.dart';
 import 'notification_settings_screen.dart';
 import '../services/notification_service.dart';
 import '../widgets/dialogs.dart';
+import '../widgets/app_relative_time_button.dart';
 import '../widgets/app_status_filter_bar.dart';
 import '../widgets/reminder_preset_picker.dart';
 import 'stats_screen.dart';
@@ -695,9 +694,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           final createdAt = filteredHistory[i].createdAt;
                           final colors = Theme.of(context).colorScheme;
                           final borderRadius = BorderRadius.circular(12);
-                          const timeButtonRadius = BorderRadius.all(
-                            Radius.circular(8),
-                          );
                           return Container(
                             margin: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -753,56 +749,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                     ),
                                     if (createdAt != null) ...[
                                       const SizedBox(width: 8),
-                                      PopupMenuButton<void>(
-                                        tooltip: '',
-                                        position: PopupMenuPosition.under,
-                                        borderRadius: timeButtonRadius,
-                                        shape: const RoundedRectangleBorder(
-                                          borderRadius: timeButtonRadius,
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        menuPadding: const EdgeInsets.symmetric(
-                                          vertical: 0,
-                                          horizontal: 0,
-                                        ),
-                                        itemBuilder: (context) => [
-                                          PopupMenuItem<void>(
-                                            child: Text(
-                                              DateFormat(
-                                                'MM/dd/yyyy, h:mm a',
-                                                'en_US',
-                                              ).format(createdAt),
-                                            ),
-                                          ),
-                                        ],
-                                        child: Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 6,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: colors.primary.withValues(
-                                              alpha: 0.08,
-                                            ),
-                                            borderRadius: timeButtonRadius,
-                                          ),
-                                          child:
-                                              ValueListenableBuilder<DateTime>(
-                                                valueListenable: _clock,
-                                                builder: (context, now, _) =>
-                                                    Text(
-                                                      formatRelativeTime(
-                                                        createdAt,
-                                                        now,
-                                                      ),
-                                                      style: Theme.of(
-                                                        context,
-                                                      ).textTheme.bodySmall,
-                                                    ),
-                                              ),
-                                        ),
+                                      AppRelativeTimeButton(
+                                        createdAt: createdAt,
+                                        clock: _clock,
                                       ),
-                                      SizedBox(width: 2),
+                                      const SizedBox(width: 2),
                                     ],
                                   ],
                                 ),

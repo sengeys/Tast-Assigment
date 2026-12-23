@@ -215,10 +215,10 @@ void main() {
       (container.decoration! as BoxDecoration).borderRadius,
     );
 
-    expect(find.text('12/23/2026, 5:27 PM'), findsNothing);
+    expect(find.text('23/12/2026, 5:27 PM'), findsNothing);
     await tester.tap(button);
     await tester.pumpAndSettle();
-    expect(find.text('12/23/2026, 5:27 PM'), findsOneWidget);
+    expect(find.text('23/12/2026, 5:27 PM'), findsOneWidget);
     final menuMaterial = tester.widget<Material>(
       find
           .ancestor(
@@ -236,9 +236,9 @@ void main() {
       ink.borderRadius,
     );
     expect(find.text('Created  •  ០ អង្គ'), findsOneWidget);
-    await tester.tap(find.text('12/23/2026, 5:27 PM'));
+    await tester.tap(find.text('23/12/2026, 5:27 PM'));
     await tester.pumpAndSettle();
-    expect(find.text('12/23/2026, 5:27 PM'), findsNothing);
+    expect(find.text('23/12/2026, 5:27 PM'), findsNothing);
 
     await tester.pumpWidget(const SizedBox.shrink());
     state.dispose();
